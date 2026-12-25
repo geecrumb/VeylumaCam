@@ -1,5 +1,7 @@
 # VeylumaCam
 
+**VeylumaCam was created with ChatGPT Astra.**
+
 Adjust your webcam feed once and use it in a video call, a stream or a local recording. Check the framing and background in the preview before switching on the virtual camera.
 
 **0.1 prototype** · Python and Qt 6 · Targets Windows, macOS and Linux
