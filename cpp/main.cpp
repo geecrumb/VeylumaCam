@@ -800,8 +800,33 @@ int main(int argc,char **argv){
                 double outside=coverage({760,0,120,490});
                 qInfo()<<"Fixture: dark"<<dark<<"cut"<<cut<<"portrait"<<portrait
                        <<"face"<<face<<"chest"<<chest<<"outside"<<outside;
-                if(portrait && (face<85 || outside>5)) return 44;
+                if(portrait && (face<85 || chest<90 || outside>5)) return 44;
             }
+        }
+        // Stress case: closer framing, a near-black shirt and a dark room.
+        // Both models see exactly the same synthetic occlusion.
+        scene.fill(QColor(48,52,54));
+        {
+            QPainter p(&scene);
+            p.drawImage(QRect(64,0,768,768),photo);
+            p.fillRect(scene.rect(),QColor(0,0,0,68));
+            QPainterPath shirt;
+            shirt.moveTo(98,504);shirt.quadTo(128,322,315,285);
+            shirt.cubicTo(340,337,442,331,462,279);
+            shirt.quadTo(630,302,678,504);shirt.closeSubpath();
+            QLinearGradient fabric(95,0,680,0);
+            fabric.setColorAt(0,QColor(19,22,25));fabric.setColorAt(.55,QColor(5,6,9));
+            fabric.setColorAt(1,QColor(14,17,20));p.fillPath(shirt,fabric);
+        }
+        for(int cut:{0,50}) for(bool portrait:{false,true}){
+            s.portrait=portrait;s.cut=cut;
+            effects.apply(scene,s,inspection);
+            double center=coverage({310,357,155,128});
+            double shoulder=coverage({206,369,82,86});
+            double outside=coverage({839,8,50,490});
+            qInfo()<<"Fixture: black top cut"<<cut<<"portrait"<<portrait
+                   <<"center"<<center<<"shoulder"<<shoulder<<"outside"<<outside;
+            if(portrait && (center<85 || shoulder<75 || outside>5)) return 45;
         }
         return 0;
     }

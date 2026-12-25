@@ -19,4 +19,4 @@ env -u DYLD_LIBRARY_PATH -u QT_PLUGIN_PATH QT_QPA_PLATFORM=cocoa "$app/Contents/
 env -u DYLD_LIBRARY_PATH -u QT_PLUGIN_PATH QT_QPA_PLATFORM=cocoa "$app/Contents/MacOS/VeylumaCam" --test-record "$PWD/test.mp4"
 ditto "$app" disk/VeylumaCam.app
 ln -s /Applications disk/Applications
-hdiutil create -volname VeylumaCam -srcfolder disk -format UDZO packages/VeylumaCam-0.4.0-macOS-arm64.dmg
+hdiutil create -volname VeylumaCam -srcfolder disk -format UDZO packages/VeylumaCam-0.4.1-macOS-arm64.dmg
