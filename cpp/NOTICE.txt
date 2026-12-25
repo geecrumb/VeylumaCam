@@ -5,6 +5,10 @@ Google MediaPipe Selfie Multiclass Segmenter, float32 v1. Copyright Google LLC.
 ONNX conversion by senty-au, unchanged weights. Apache License 2.0.
 https://huggingface.co/senty-au/selfie_multiclass_256x256-ONNX
 
+Google MediaPipe Selfie Segmentation Landscape. Copyright Google LLC.
+ONNX export by ONNX Community. Apache License 2.0.
+https://huggingface.co/onnx-community/mediapipe_selfie_segmentation_landscape
+
 PP-HumanSeg, PaddleSeg / OpenCV Zoo (March 2023 ONNX model).
 Apache License 2.0. Original weights distributed without modification.
 https://huggingface.co/opencv/human_segmentation_pphumanseg

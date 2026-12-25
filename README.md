@@ -6,13 +6,13 @@
 - ☀️ **Luma** means video brightness. Fine-tune the light, contrast and framing.
 - 📷 **Cam** is short for *camera*. Choose your webcam and send the edited feed to another app.
 
-## What it does
+## VeylumaCam 0.4.2
 
 Adjust your webcam feed once and use it in a video call, a stream or a local recording. Check the framing and background in the preview before switching on the virtual camera.
 
-**C++17 · Qt 6 · ONNX Runtime** · [Download the latest release](https://github.com/geecrumb/VeylumaCam/releases/latest)
+**[Download 0.4.2](https://github.com/geecrumb/VeylumaCam/releases/tag/v0.4.2)** · [Quick start](#your-first-session) · [Discord on Linux](#discord-on-linux)
 
-![VeylumaCam running on Linux with the built-in test pattern, framing controls and background options](docs/studio.png)
+**New in 0.4.2** · Select **Landscape** under Vey for widescreen calls. All three models now use camera colors to refine the outline. Adjust **Edge softness** to control the transition around hair, clothing and headphones.
 
 ## How the video reaches your call
 
@@ -37,15 +37,15 @@ flowchart LR
 
 **Does the bitrate control affect calls?** The virtual camera sends uncompressed frames. Your calling app sets the network bitrate. Resolution and frame rate affect how much video the app receives. The bitrate control applies only to local MP4 recordings.
 
-VeylumaCam now runs as a native C++ desktop app. Offline background effects and the media backend come with the download. No Python installation, OBS or first-run model download is needed.
+VeylumaCam runs as a native C++ desktop app. Offline background effects and the media backend come with the download. No Python installation, OBS or first-run model download is needed.
 
 ## Choose your download
 
 | Platform | Package | Setup |
 | --- | --- | --- |
-| Windows x64 | [Setup.exe](https://github.com/geecrumb/VeylumaCam/releases/download/v0.4.1/VeylumaCam-0.4.1-Windows-x64-Setup.exe) | Close camera apps and approve the installer. It registers the 64-bit DirectShow camera. |
-| Linux x86-64 | [AppImage](https://github.com/geecrumb/VeylumaCam/releases/download/v0.4.1/VeylumaCam-0.4.1-Linux-x86_64.AppImage) | Mark the file executable in Properties, then open it. Use PipeWire with compatible apps. |
-| macOS Apple silicon | [Disk image](https://github.com/geecrumb/VeylumaCam/releases/download/v0.4.1/VeylumaCam-0.4.1-macOS-arm64.dmg) | Drag the app into Applications and grant camera access. **Preview and MP4 recording only.** Virtual camera output requires a signed Apple extension. |
+| Windows x64 | [Setup.exe](https://github.com/geecrumb/VeylumaCam/releases/download/v0.4.2/VeylumaCam-0.4.2-Windows-x64-Setup.exe) | Close camera apps and approve the installer. It registers the 64-bit DirectShow camera. |
+| Linux x86-64 | [AppImage](https://github.com/geecrumb/VeylumaCam/releases/download/v0.4.2/VeylumaCam-0.4.2-Linux-x86_64.AppImage) | Mark the file executable in Properties, then open it. Use PipeWire with compatible apps. |
+| macOS Apple silicon | [Disk image](https://github.com/geecrumb/VeylumaCam/releases/download/v0.4.2/VeylumaCam-0.4.2-macOS-arm64.dmg) | Drag the app into Applications and grant camera access. **Preview and MP4 recording only.** Virtual camera output requires a signed Apple extension. |
 
 These packages have no verified publisher signature or Apple notarization. Windows or macOS may warn or block installation. SHA-256 checksums accompany the release.
 
@@ -68,17 +68,21 @@ MP4 recordings are silent. The bitrate control applies to recordings. Calling ap
 
 **No loopback available?** Choose **PipeWire → Virtual camera** and allow camera access in [Discord Web](https://discord.com/app) using a browser with PipeWire camera support. Select **VeylumaCam** as the camera. Browser and desktop support vary. A client that only reads /dev/video devices needs a kernel loopback device. PipeWire alone cannot add one.
 
-The portable AppImage includes both offline models. If FUSE is unavailable, run `./VeylumaCam-0.4.1-Linux-x86_64.AppImage --appimage-extract-and-run` after marking it executable.
+The portable AppImage includes all three offline models. If FUSE is unavailable, run `./VeylumaCam-0.4.2-Linux-x86_64.AppImage --appimage-extract-and-run` after marking it executable.
 
-### Choose a cutout model
+## Choose a cutout model
 
-**Portrait** is the new default under **Vey**. It uses PP-HumanSeg to separate people from the room. **Classic** keeps the previous multiclass mask. Both models run locally and ship with the app.
+Choose an effect in **Vey**, then use the model selector beside it. You can switch models while the camera is running.
 
-1. Select Blur or a replacement, then start with **Portrait**, **Cutout 50%** and **Stability 75%**.
-2. Open **Preview: Cutout mask**. Check your shoulders and shirt in white and the room in black. Switch between Portrait and Classic without restarting the camera.
-3. For a direct comparison, clear any learned background and brush strokes first. Cutout changes what stays visible. Stability controls how quickly the mask reacts to movement.
+| Model | Input | Best starting point |
+| --- | --- | --- |
+| **Portrait** · default | 192 × 192 | PP-HumanSeg treats the person as a single subject. Try it first for dark clothing. |
+| **Classic** | 256 × 256 | MediaPipe Selfie Multiclass combines hair, face, skin, clothing and accessory predictions. |
+| **Landscape** · new | 256 × 144 | MediaPipe Selfie Segmentation keeps the 16:9 aspect ratio of a widescreen camera. Try it for seated calls. |
 
-The Head & body view and the tracking brush still use the multiclass model. With those tools or a learned room active, the app may run both models and use more CPU. Segmentation can still miss dark clothing or retain a chair. Check your actual scene before a call.
+Compare the models with the same shot and settings. Start at **Cutout 50%**, **Stability 75%** and **Edge softness 45**. Use **Preview: Cutout mask** to check whether the shirt stays white and the room stays black. A learned room and manual strokes can affect this comparison.
+
+The tracking brush, diagnostic views and room calibration can also run the Classic model, which may use more CPU. Segmentation can miss clothing or retain a chair. Check your scene before a call.
 
 ### Paint a correction that follows you
 
@@ -108,12 +112,14 @@ In **Vey**, switch the preview while your camera is running. All diagnostic view
 
 | Preview | What to look for |
 | --- | --- |
-| **Head & body** | Amber shows hair and face, turquoise shows body skin and clothing, violet shows accessories. Dark areas are classified as background. This shows the Classic classifications even when Portrait controls the final mask. |
+| **Head & body** | Amber shows hair and face, turquoise shows body skin and clothing, violet shows accessories. Dark areas are classified as background. This shows the Classic classifications even when Portrait or Landscape controls the final mask. |
 | **Draw on camera** | Draw on the original camera feed. Red marks areas selected for removal. |
 | **Cutout mask** | White keeps the person, black replaces the background and gray blends both. Adjust **Cutout %** here to see which areas change. |
 | **Output** | Check the actual result. Choose Blur or replacement to apply the mask. Original always sends the original background. |
 
 ### Fine-tune the cutout
+
+**Edge softness** affects the contour, independently of background blur. Lower it for crisper edges or raise it to blend hair and shoulders into the background. The filter leaves solid areas intact and runs before painting, so a missing part of the torso needs a Cutout adjustment, a different model or a brush correction.
 
 Increase **Stability %** for still scenes and lower it for fast motion. At zero the previous frame is ignored. Both **Draw on camera** and **Cutout mask** include the brush toolbar.
 
@@ -121,6 +127,6 @@ With Blur or replacement enabled, start at **Cutout 50%**. Move toward 70–85% 
 
 ## Native build
 
-The [native workflow](.github/workflows/native.yml) compiles [the C++17 client](cpp/main.cpp) with CMake, Qt 6.8.3 and ONNX Runtime 1.22. The build downloads and checks the [ONNX conversion of Google's segmentation model](https://huggingface.co/senty-au/selfie_multiclass_256x256-ONNX) and [PP-HumanSeg from OpenCV Zoo](https://huggingface.co/opencv/human_segmentation_pphumanseg). See the platform scripts in [cpp](cpp) for deployment. The original Python prototype is kept for reference and is not included in the installers.
+The [native workflow](.github/workflows/native.yml) compiles [the C++17 client](cpp/main.cpp) with CMake, Qt 6.8.3 and ONNX Runtime 1.22. The build verifies SHA-256 checksums for [Landscape](https://huggingface.co/onnx-community/mediapipe_selfie_segmentation_landscape), [Selfie Multiclass](https://huggingface.co/senty-au/selfie_multiclass_256x256-ONNX), and [PP-HumanSeg from OpenCV Zoo](https://huggingface.co/opencv/human_segmentation_pphumanseg). See the platform scripts in [cpp](cpp) for deployment. The original Python prototype is kept for reference and is not included in the installers.
 
 [Third-party notices](cpp/NOTICE.txt) · [Report a problem](https://github.com/geecrumb/VeylumaCam/issues)

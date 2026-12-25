@@ -8,11 +8,14 @@
 #include <onnxruntime_cxx_api.h>
 #endif
 
+enum class Segmenter { Portrait, Classic, Landscape };
+
 struct Settings {
     QSize size{1280,720};
     int light=0, contrast=100, zoom=100, x=50, y=50, mode=0, cut=50, blur=20;
     int inspection=0;
-    bool portrait=true;
+    Segmenter model=Segmenter::Portrait;
+    int softness=45;
     bool mirror=false;
     QImage backdrop,room,paint;
     BodyPaint moving;
@@ -181,14 +184,15 @@ class Matte {
     quint64 sessionId=0;
     qint64 roomKey=0;
     int cut=-1,zoom=0,x=0,y=0;
-    bool mirror=false,portrait=false;
+    bool mirror=false;
+    Segmenter model=Segmenter::Portrait;
 public:
     void reset(){scores={};inside={};previous={};}
     void process(QImage &alpha,const QImage &rgb,const Settings &s){
         const bool same=!scores.isNull() && scores.size()==alpha.size() &&
-            sessionId==s.sessionId && portrait==s.portrait && cut==s.cut && roomKey==s.room.cacheKey() &&
+            sessionId==s.sessionId && model==s.model && cut==s.cut && roomKey==s.room.cacheKey() &&
             zoom==s.zoom && x==s.x && y==s.y && mirror==s.mirror;
-        sessionId=s.sessionId;portrait=s.portrait;cut=s.cut;roomKey=s.room.cacheKey();
+        sessionId=s.sessionId;model=s.model;cut=s.cut;roomKey=s.room.cacheKey();
         zoom=s.zoom;x=s.x;y=s.y;mirror=s.mirror;
         QImage current(alpha.size(),QImage::Format_Grayscale8);
         for(int j=0;j<alpha.height();++j){
@@ -231,6 +235,46 @@ public:
     }
 };
 
+// Joint upsampling: only refine the transition band. Neighboring mask
+// samples that match the original full-resolution color carry more weight.
+// Solid foreground/background and subsequent brush overrides stay exact.
+inline QImage refineEdges(const QImage &alpha,const QImage &guide,
+                          const QImage &frame,int softness){
+    QImage result=alpha.scaled(frame.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
+                       .convertToFormat(QImage::Format_Grayscale8);
+    const int w=alpha.width(),h=alpha.height();
+    const float k=std::clamp(softness,0,100)*.01f;
+    const float sigma=14+38*k,range=3*sigma*sigma;
+    const float gain=1.f/(.28f+.72f*k);
+    const float influence=.82f-.52f*k;
+    for(int y=0;y<frame.height();++y){
+        auto dst=result.scanLine(y);
+        auto pixels=reinterpret_cast<const QRgb*>(frame.constScanLine(y));
+        const float gy=(y+.5f)*h/frame.height()-.5f;
+        const int cy=int(gy+.5f);
+        for(int x=0;x<frame.width();++x){
+            if(dst[x]==0 || dst[x]==255) continue;
+            const float gx=(x+.5f)*w/frame.width()-.5f;
+            const int cx=int(gx+.5f);
+            float sum=0,weights=0;
+            const QRgb pixel=pixels[x];
+            for(int j=std::max(0,cy-1);j<=std::min(h-1,cy+1);++j){
+                auto row=alpha.constScanLine(j);
+                auto rgb=guide.constScanLine(j);
+                const float wy=1.6f-std::abs(gy-j);
+                for(int i=std::max(0,cx-1);i<=std::min(w-1,cx+1);++i){
+                    int dr=qRed(pixel)-rgb[3*i],dg=qGreen(pixel)-rgb[3*i+1],db=qBlue(pixel)-rgb[3*i+2];
+                    float weight=wy*(1.6f-std::abs(gx-i))/(range+dr*dr+dg*dg+db*db);
+                    sum+=row[i]*weight;weights+=weight;
+                }
+            }
+            float guided=dst[x]+influence*(sum/weights-dst[x]);
+            dst[x]=uchar(std::clamp((guided-127.5f)*gain+128.f,0.f,255.f));
+        }
+    }
+    return result;
+}
+
 inline void applyPaint(QImage &alpha,const QImage &paint){
     if(paint.isNull() || paint.size()!=alpha.size()) return;
     for(int y=0;y<alpha.height();++y){
@@ -249,7 +293,7 @@ class Effects {
     Pose pose;
 #ifndef PREVIEW_ONLY
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING,"VeylumaCam"};
-    std::unique_ptr<Ort::Session> session,portraitSession;
+    std::unique_ptr<Ort::Session> session,portraitSession,landscapeSession;
     void openModel(std::unique_ptr<Ort::Session> &target,const char *path){
         if(target) return;
         QFile model(QString::fromLatin1(path));
@@ -286,6 +330,49 @@ class Effects {
             if(!regions.isNull()) regions.setPixel(i%256,i/256,regionColor(category));
             a[i]=personAlpha(prob,sum,t);
         }
+    }
+
+    // MediaPipe Selfie Segmentation Landscape. The ONNX Community export
+    // consumes sRGB floats in [0,1] and returns one foreground probability.
+    QImage landscapeMask(const QImage &src,int cut){
+        openModel(landscapeSession,":/landscape.onnx");
+        constexpr int w=256,h=144,n=w*h;
+        const auto shape=landscapeSession->GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
+        const bool planar=shape.size()==4 && shape[1]==3;
+        if(shape.size()!=4 || (!planar && shape[3]!=3))
+            throw std::runtime_error("Unexpected Landscape model input");
+        const auto rgb=src.scaled(w,h,Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
+                          .convertToFormat(QImage::Format_RGB888);
+        auto pixels=rgb.constBits();
+        std::vector<float> input(n*3);
+        for(int i=0;i<n;++i) for(int c=0;c<3;++c)
+            input[planar?c*n+i:i*3+c]=pixels[i*3+c]/255.f;
+        int64_t dims[]={1,planar?3:h,planar?h:w,planar?w:3};
+        auto mem=Ort::MemoryInfo::CreateCpu(OrtArenaAllocator,OrtMemTypeDefault);
+        auto tensor=Ort::Value::CreateTensor<float>(mem,input.data(),input.size(),dims,4);
+        Ort::AllocatorWithDefaultOptions allocator;
+        auto in=landscapeSession->GetInputNameAllocated(0,allocator);
+        auto out=landscapeSession->GetOutputNameAllocated(0,allocator);
+        const char *names[]={in.get(),out.get()};
+        auto result=landscapeSession->Run(Ort::RunOptions{nullptr},names,&tensor,1,names+1,1);
+        auto info=result[0].GetTensorTypeAndShapeInfo();
+        auto spatial=info.GetShape();
+        spatial.erase(std::remove(spatial.begin(),spatial.end(),1),spatial.end());
+        if(info.GetElementType()!=ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
+           spatial!=std::vector<int64_t>({h,w})) throw std::runtime_error("Unexpected Landscape output");
+        auto data=result[0].GetTensorData<float>();
+        QImage confidence(w,h,QImage::Format_Grayscale8);
+        auto dst=confidence.bits();
+        float center=.46f+(cut-50)*.006f;
+        for(int i=0;i<n;++i){
+            if(!std::isfinite(data[i]) || data[i]<-.001f || data[i]>1.001f)
+                throw std::runtime_error("Invalid Landscape score");
+            float u=std::clamp((data[i]-center)/.32f+.5f,0.f,1.f);
+            dst[i]=uchar(255*u*u*(3-2*u)+.5f);
+        }
+        // All masks share the same coordinates for tracking and room history.
+        return confidence.scaled(256,256,Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
+                         .convertToFormat(QImage::Format_Grayscale8);
     }
 
     // PP-HumanSeg uses planar RGB [-1,1] and two probability maps.
@@ -334,17 +421,17 @@ class Effects {
         alpha.fill(0);if(!regions.isNull()) regions.fill(regionColor(0));
 #else
         // Keep the head tracker available for drawing and room calibration.
-        // Plain Portrait output only needs one model per frame.
-        if(!roomSettings.portrait || roomSettings.inspection>=1 ||
+        // Plain Portrait or Landscape output only needs one model per frame.
+        if(roomSettings.model==Segmenter::Classic || roomSettings.inspection>=1 ||
            !roomSettings.moving.empty() || !roomSettings.room.isNull())
             classify(small,cut,head,regions,alpha);
-        if(roomSettings.portrait) alpha=portraitMask(src,cut);
+        if(roomSettings.model==Segmenter::Portrait) alpha=portraitMask(src,cut);
+        if(roomSettings.model==Segmenter::Landscape) alpha=landscapeMask(src,cut);
 #endif
         pose=tracker.locate(head,src.size());
         auto delta=refineRoom(alpha,raw,roomSettings,pose);
         matte.process(alpha,small,roomSettings);
-        auto full=alpha.scaled(src.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
-                    .convertToFormat(QImage::Format_Grayscale8);
+        auto full=refineEdges(alpha,small,src,roomSettings.softness);
         roomSettings.moving.apply(full,pose,src,delta);
         return full;
     }

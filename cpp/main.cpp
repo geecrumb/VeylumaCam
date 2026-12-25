@@ -68,7 +68,7 @@ class Studio : public QWidget {
         *mode=new QComboBox,*backend=new QComboBox;
     QSpinBox *kbps=new QSpinBox;
     QCheckBox *mirror=new QCheckBox("Mirror");
-    QSlider *blur,*cut;
+    QSlider *blur,*cut,*softness;
     QList<std::pair<QSlider*,int>> defaults;
     QHBoxLayout *controls=new QHBoxLayout;
 
@@ -225,6 +225,7 @@ class Studio : public QWidget {
     void setMode(int n) {
         settings.mode=n;
         cut->setEnabled(n || (settings.inspection==1 || settings.inspection==3));
+        softness->setEnabled(cut->isEnabled());
         blur->setEnabled(n==1 || (n==2 && settings.backdrop.isNull()));
         if(n!=2) {player.pause();gif.setPaused(true);}
         else {
@@ -434,11 +435,11 @@ public:
         auto cam=panel("Cam","Camera & output","#8ebffd");
         mode->addItems({"Original","Blur","Image, GIF or video"});
         auto engineChoice=new QComboBox;
-        engineChoice->addItems({"Portrait","Classic"});
-        engineChoice->setToolTip("Portrait detects people as a whole. Classic combines hair, face, skin, clothing and accessories.");
+        engineChoice->addItems({"Portrait","Classic","Landscape"});
+        engineChoice->setToolTip("Portrait detects people as a whole. Classic combines hair, face, skin, clothing and accessories. Landscape uses a 16:9 mask for video calls.");
         mode->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
         row(vey,mode,engineChoice);
-        connect(engineChoice,&QComboBox::currentIndexChanged,this,[this](int i){settings.portrait=i==0;});
+        connect(engineChoice,&QComboBox::currentIndexChanged,this,[this](int i){settings.model=static_cast<Segmenter>(i);});
         auto inspect=new QComboBox;
         inspect->addItems({"Preview: Output","Preview: Cutout mask","Preview: Head & body","Draw on camera"});
         vey->addWidget(inspect);
@@ -447,6 +448,7 @@ public:
             settings.inspection=index;
             diagnostic={};drawing={};updateTools();display();
             cut->setEnabled(settings.mode || index==1 || index==3);
+            softness->setEnabled(cut->isEnabled());
             legend->setVisible(index!=0);
             legend->setText(index==3 ? "Local camera · Red marks the removed background." : index==1 ? "Local only · White stays, black is replaced, gray blends." :
                 "Local only · <b style='color:#ffb64c'>Head</b> · <b style='color:#37e1c7'>Body + clothes</b> · <b style='color:#c587ff'>Accessories</b>");
@@ -482,6 +484,8 @@ public:
         auto stability=slider(vey,"Stability %",settings.stability,0,100);
         stability->setToolTip("Smooth changing edges. Lower for faster response.");
         cut=slider(vey,"Cutout %",settings.cut,0,100);
+        softness=slider(vey,"Edge softness",settings.softness,0,100);
+        softness->setToolTip("Lower for crisp outlines. Raise for softer transitions at hair and shoulders.");
         blur=slider(vey,"Blur strength",settings.blur,1,60);
         choose->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
         auto overlay=new QVBoxLayout(preview);
@@ -625,6 +629,26 @@ public:
             qWarning()<<"Application version missing from the header";
             QCoreApplication::exit(22);return;
         }
+        // A crisp color boundary offset from the mask grid should pull
+        // the guided edge toward the matching color without changing solids.
+        QImage boundary(16,12,QImage::Format_Grayscale8);boundary.fill(0);
+        QImage guide(16,12,QImage::Format_RGB888);guide.fill(Qt::black);
+        for(int y=0;y<12;y++){
+            auto a=boundary.scanLine(y);
+            a[7]=85;a[8]=170;
+            memset(a+9,255,7);memset(guide.scanLine(y)+24,255,24);
+        }
+        QImage sample(160,120,QImage::Format_RGB32);sample.fill(Qt::black);
+        {QPainter draw(&sample);draw.fillRect(82,0,78,120,Qt::white);}
+        auto hard=refineEdges(boundary,guide,sample,0);
+        auto feathered=refineEdges(boundary,guide,sample,100);
+        int crispBand=0,softBand=0;
+        auto h=hard.constScanLine(50),f=feathered.constScanLine(50);
+        for(int i=0;i<160;i++){crispBand+=h[i]>0 && h[i]<255;softBand+=f[i]>0 && f[i]<255;}
+        if(h[81]>=128 || h[82]<128 || f[15]!=0 || f[145]!=255 || softBand<=crispBand){
+            qWarning()<<"Guided edge check failed"<<h[81]<<h[82]<<crispBand<<softBand;
+            QCoreApplication::exit(46);return;
+        }
         // Stable surfaces should tolerate noisy scores. Motion and a new
         // camera session must discard old foreground decisions.
         Settings opts;
@@ -723,6 +747,7 @@ public:
            personAlpha(shirt,1,1)>10){QCoreApplication::exit(11);return;}
         demo();
         settings.inspection=1;
+        settings.model=Segmenter::Landscape;
         mode->setCurrentIndex(1);
         QTimer::singleShot(25000,this,[]{QCoreApplication::exit(5);});
         connect(&pending,&QFutureWatcher<RenderedFrame>::finished,this,[this]{
@@ -730,6 +755,7 @@ public:
             if(diagnostic.size()!=last.size() || diagnostic==last){QCoreApplication::exit(13);return;}
             if(settings.mode==1){
                 settings.inspection=2;
+                settings.model=Segmenter::Portrait;
                 settings.backdrop=QImage(320,180,QImage::Format_RGB32);
                 settings.backdrop.fill(QColor(250,15,164));mode->setCurrentIndex(2);
             } else if(last.pixelColor(120,100).red()>190 && last.pixelColor(120,100).green()<80) {
@@ -793,18 +819,18 @@ int main(int argc,char **argv){
             }
             scene.fill(QColor(132,137,141));
             {QPainter draw(&scene);draw.drawImage(192,0,subject);}
-            for(int cut:{0,50}) for(bool portrait:{false,true}){
-                s.portrait=portrait;s.cut=cut;
+            for(int cut:{0,50}) for(auto model:{Segmenter::Classic,Segmenter::Portrait,Segmenter::Landscape}){
+                s.model=model;s.cut=cut;
                 effects.apply(scene,s,inspection);
                 double face=coverage({395,85,40,44}), chest=coverage({312,260,134,112});
                 double outside=coverage({760,0,120,490});
-                qInfo()<<"Fixture: dark"<<dark<<"cut"<<cut<<"portrait"<<portrait
+                qInfo()<<"Fixture: dark"<<dark<<"cut"<<cut<<"model"<<int(model)
                        <<"face"<<face<<"chest"<<chest<<"outside"<<outside;
-                if(portrait && (face<85 || chest<90 || outside>5)) return 44;
+                if(model!=Segmenter::Classic && (face<85 || chest<90 || outside>5)) return 44;
             }
         }
         // Stress case: closer framing, a near-black shirt and a dark room.
-        // Both models see exactly the same synthetic occlusion.
+        // All models see exactly the same synthetic occlusion.
         scene.fill(QColor(48,52,54));
         {
             QPainter p(&scene);
@@ -818,15 +844,15 @@ int main(int argc,char **argv){
             fabric.setColorAt(0,QColor(19,22,25));fabric.setColorAt(.55,QColor(5,6,9));
             fabric.setColorAt(1,QColor(14,17,20));p.fillPath(shirt,fabric);
         }
-        for(int cut:{0,50}) for(bool portrait:{false,true}){
-            s.portrait=portrait;s.cut=cut;
+        for(int cut:{0,50}) for(auto model:{Segmenter::Classic,Segmenter::Portrait,Segmenter::Landscape}){
+            s.model=model;s.cut=cut;
             effects.apply(scene,s,inspection);
             double center=coverage({310,357,155,128});
             double shoulder=coverage({206,369,82,86});
             double outside=coverage({839,8,50,490});
-            qInfo()<<"Fixture: black top cut"<<cut<<"portrait"<<portrait
+            qInfo()<<"Fixture: black top cut"<<cut<<"model"<<int(model)
                    <<"center"<<center<<"shoulder"<<shoulder<<"outside"<<outside;
-            if(portrait && (center<85 || shoulder<75 || outside>5)) return 45;
+            if(model==Segmenter::Portrait && (center<85 || shoulder<75 || outside>5)) return 45;
         }
         return 0;
     }
@@ -855,6 +881,8 @@ int main(int argc,char **argv){
     if(args.contains("--smoke-test"))studio.smoke();
     if(args.contains("--screenshot")){
         studio.demo();
+        for(auto combo:studio.findChildren<QComboBox*>())
+            if(combo->findText("Landscape")>=0) combo->setCurrentText("Landscape");
         QTimer::singleShot(750,&studio,[&]{studio.grab().save("studio.png");studio.close();});
     }
     return app.exec();

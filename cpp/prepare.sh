@@ -12,6 +12,8 @@ verify 35ec1ecd9ee7f85073c99c00020b7f6751b69506eeacf683bc8665f6117f85b0 model.on
 curl -fsSL --retry 3 'https://huggingface.co/opencv/human_segmentation_pphumanseg/resolve/main/human_segmentation_pphumanseg_2023mar.onnx' -o portrait.onnx ||
   curl -fsSL --retry 3 'https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/human_segmentation_pphumanseg/human_segmentation_pphumanseg_2023mar.onnx' -o portrait.onnx
 verify 552d8a984054e59b5d773d24b9b12022b22046ceb2bbc4c9aaeaceb36a9ddf24 portrait.onnx
+curl -fsSL --retry 3 'https://huggingface.co/onnx-community/mediapipe_selfie_segmentation_landscape/resolve/main/onnx/model.onnx' -o landscape.onnx
+verify 7a0adcfdb1715d3b0ff0f61486d8a181c33f4a208343a5abfccbc6540e872d24 landscape.onnx
 ext=tgz
 if [[ $arch == win* ]]; then ext=zip; fi
 pkg=onnxruntime-$arch-1.22.0
