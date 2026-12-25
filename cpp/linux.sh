@@ -4,7 +4,7 @@ d=VeylumaCam.AppDir
 q=$(qtpaths --query QT_INSTALL_PREFIX)
 mkdir -p "$d/lib" "$d/plugins"
 cp build/VeylumaCam build/veylumacam-pw "$d/"
-cp -L /usr/lib/x86_64-linux-gnu/libOpenGL.so.0 "$d/lib/"
+cp -L /usr/lib/x86_64-linux-gnu/libOpenGL.so.0 /usr/lib/x86_64-linux-gnu/libEGL.so.1 "$d/lib/"
 cp -r legal "$d/"
 cp docs/logo.png "$d/veyluma.png"
 cp -a ort/lib/libonnxruntime.so* "$d/lib/"
