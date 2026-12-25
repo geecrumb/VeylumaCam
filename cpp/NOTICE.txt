@@ -1,0 +1,17 @@
+VeylumaCam native edition
+https://github.com/geecrumb/VeylumaCam
+
+Google MediaPipe Selfie Multiclass Segmenter, float32 v1. Copyright Google LLC.
+ONNX conversion by senty-au, unchanged weights. Apache License 2.0.
+https://huggingface.co/senty-au/selfie_multiclass_256x256-ONNX
+
+ONNX Runtime 1.22.0, Microsoft Corporation, MIT. See accompanying notices.
+Qt 6.8.3 libraries, The Qt Company and contributors, LGPL v3.
+https://download.qt.io/archive/qt/6.8/6.8.3/single/
+Qt Multimedia includes dynamically linked FFmpeg libraries (LGPL).
+https://ffmpeg.org/releases/ and https://github.com/qt/qt-multimedia
+This package uses shared libraries. You may replace the LGPL libraries and
+reverse engineer for debugging modifications to them. No warranty is provided.
+
+Windows DirectShow base classes from Microsoft Windows classic samples.
+https://github.com/microsoft/Windows-classic-samples/tree/434f6002bdf9cf9829406c3ff2b33387982d6168

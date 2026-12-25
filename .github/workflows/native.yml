@@ -1,24 +1,87 @@
 name: Native packages
 on:
+  workflow_dispatch:
   push:
-    paths: ['.github/workflows/native.yml']
     branches: [main]
+    paths: ['cpp/**', 'CMakeLists.txt', '.github/workflows/native.yml', 'native/**', 'docs/logo.png']
 permissions:
   contents: read
 jobs:
-  dependencies:
-    runs-on: ubuntu-latest
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            arch: linux_gcc_64
+          - os: windows-2022
+            arch: win64_msvc2022_64
+          - os: macos-15
+            arch: clang_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     steps:
-      - name: Verify native runtime and model inputs
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: ${{ matrix.arch }}
+          modules: 'qtmultimedia'
+          cache: true
+      - name: System build dependencies
+        if: runner.os == 'Linux'
         run: |
-          set -eu
-          curl -fsSL --retry 2 https://api.github.com/repos/microsoft/onnxruntime/releases/tags/v1.22.0 | jq -r '.assets[].name' | grep -E 'osx|linux-x64|win-x64'
-          for arch in linux-x64 osx-arm64 win-x64; do
-            ext=tgz
-            if [[ "$arch" = win* ]]; then ext=zip; fi
-            curl -fsSL --retry 2 "https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-$arch-1.22.0.$ext" -o "$arch" && sha256sum "$arch"
-          done
-          curl -fsSL --retry 2 'https://huggingface.co/senty-au/selfie_multiclass_256x256-ONNX/resolve/main/onnx/model.onnx' -o model.onnx
-          sha256sum model.onnx
-          pip install onnxruntime==1.22.0
-          python -c "import onnxruntime as rt; s=rt.InferenceSession('model.onnx'); print(s.get_inputs()[0].shape,s.get_outputs()[0].shape)"
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libpulse0 libva-drm2 libva2 libxcb-cursor0 libgl1 libxkbcommon-x11-0 libegl1 libopengl0 libxcb-icccm4 libxcb-keysyms1 libxcb-xinerama0
+      - name: Prepare app icon
+        if: runner.os == 'Windows'
+        run: |
+          magick docs/logo.png -define icon:auto-resize=256,128,64,48,32,16 cpp/app.ico
+      - name: Verify native runtime and offline model
+        shell: bash
+        run: bash cpp/prepare.sh
+      - name: Compile C++ client
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release --parallel 3
+      - name: Package Linux AppImage and test
+        if: runner.os == 'Linux'
+        run: bash cpp/linux.sh
+      - name: Package macOS disk image and test
+        if: runner.os == 'macOS'
+        run: bash cpp/mac.sh
+      - name: Build and verify Windows installer
+        if: runner.os == 'Windows'
+        run: ./cpp/windows.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ runner.os }}
+          path: packages/*
+          compression-level: 0
+          if-no-files-found: error
+  loopback:
+    needs: desktop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: native-Linux
+      - name: Read back real V4L2 frames from the AppImage
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends linux-headers-$(uname -r) v4l2loopback-dkms ffmpeg libpulse0 libxcb-cursor0
+          sudo modprobe v4l2loopback exclusive_caps=1 card_label=VeylumaCam
+          sudo udevadm settle
+          node=/dev/$(basename "$(dirname "$(grep -l '^VeylumaCam$' /sys/class/video4linux/video*/name | head -1)")")
+          test -c "$node"
+          sudo chown "$USER" "$node"
+          chmod +x *.AppImage
+          QT_QPA_PLATFORM=offscreen ./*.AppImage --appimage-extract-and-run --test-camera --v4l2 &
+          pid=$!
+          sleep 3
+          timeout 9 ffmpeg -loglevel error -f v4l2 -i "$node" -frames:v 1 -vf scale=1:1 -pix_fmt rgb24 -f rawvideo pixel
+          python3 -c 'r,g,b=open("pixel","rb").read(); print("Received RGB",r,g,b); assert r>180 and g<85 and b<55'
+          wait $pid
