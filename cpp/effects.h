@@ -12,7 +12,7 @@ struct Settings {
     int light=0, contrast=100, zoom=100, x=50, y=50, mode=0, cut=50, blur=20;
     int inspection=0;
     bool mirror=false;
-    QImage backdrop;
+    QImage backdrop,room;
 };
 
 inline QImage fit(const QImage &src,QSize size,int zoom=100,int x=50,int y=50) {
@@ -79,12 +79,64 @@ inline QRgb regionColor(int category) {
     }
 }
 
+struct RoomCapture {
+    static constexpr int delay=5000, end=8000;
+    int count=0,last=-1000,first=0;
+    QSize size;
+    std::vector<unsigned> sums;
+    void sample(const QImage &frame,int ms){
+        if(ms<delay || ms>=end || ms-last<150 || frame.isNull()) return;
+        auto reduced=frame.scaledToWidth(320,Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB32);
+        if(!count){
+            size=reduced.size();first=ms;
+            sums.assign(reduced.sizeInBytes(),0);
+        }
+        if(size!=reduced.size()) return;
+        for(size_t i=0;i<sums.size();++i) sums[i]+=reduced.constBits()[i];
+        last=ms;++count;
+    }
+    QImage finish() const {
+        if(count<8 || last-first<2000) return {};
+        QImage room(size,QImage::Format_RGB32);
+        auto p=room.bits();
+        for(size_t i=0;i<sums.size();++i) p[i]=uchar((sums[i]+count/2)/count);
+        return room;
+    }
+};
+
+// Compare unedited camera pixels. Only revise uncertain predictions.
+inline void refineRoom(QImage &alpha,const QImage &source,const Settings &s){
+    if(s.room.isNull()) return;
+    auto now=source.scaledToWidth(320,Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB32);
+    if(now.size()!=s.room.size()) return;
+    auto diff=QImage(now.size(),QImage::Format_RGB32);
+    for(int y=0;y<now.height();++y){
+        auto a=now.constScanLine(y),b=s.room.constScanLine(y);
+        auto dst=reinterpret_cast<QRgb*>(diff.scanLine(y));
+        for(int x=0;x<now.width();++x,a+=4,b+=4){
+            int d=(std::abs(a[0]-b[0])+std::abs(a[1]-b[1])+std::abs(a[2]-b[2]))/3;
+            dst[x]=qRgb(d,d,d);
+        }
+    }
+    diff=fit(diff,s.size.scaled(320,320,Qt::KeepAspectRatio),s.zoom,s.x,s.y).scaled(alpha.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
+    if(s.mirror) diff=diff.mirrored(true,false);
+    for(int y=0;y<alpha.height();++y){
+        auto p=alpha.scanLine(y);
+        auto d=diff.constScanLine(y);
+        for(int x=0;x<alpha.width();++x){
+            int strength=std::clamp(int(d[4*x])-21,-12,12);
+            int v=p[x];
+            p[x]=uchar(v+strength*v*(255-v)/(12*255));
+        }
+    }
+}
+
 class Effects {
 #ifndef PREVIEW_ONLY
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING,"VeylumaCam"};
     std::unique_ptr<Ort::Session> session;
 #endif
-    QImage mask(const QImage &src,int cut,QImage &regions) {
+    QImage mask(const QImage &src,int cut,QImage &regions,const Settings &roomSettings,const QImage &raw) {
         QImage alpha(256,256,QImage::Format_Grayscale8);
 #ifdef PREVIEW_ONLY
         Q_UNUSED(src)
@@ -122,6 +174,7 @@ class Effects {
             a[i]=personAlpha(prob,sum,t);
         }
 #endif
+        refineRoom(alpha,raw,roomSettings);
         return alpha.scaled(src.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
                     .convertToFormat(QImage::Format_Grayscale8);
     }
@@ -144,7 +197,7 @@ public:
         if(!s.mode && !s.inspection) return im;
         QImage regions;
         if(s.inspection==2) regions=QImage(256,256,QImage::Format_RGB32);
-        auto alpha=mask(im,s.cut,regions);
+        auto alpha=mask(im,s.cut,regions,s,src);
         if(s.inspection==1) inspection=alpha;
         if(s.inspection==2){
             inspection=im.copy();

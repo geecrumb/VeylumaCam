@@ -106,7 +106,38 @@ class Studio : public QWidget {
         row(box,label,bar,value);
         return bar;
     }
+    QPushButton *learn=new QPushButton("Learn Background"),*forget=new QPushButton("Clear");
+    QLabel *countdown=new QLabel(preview);
+    QElapsedTimer learning;
+    QTimer progress;
+    RoomCapture roomCapture;
+    void finishLearning(QString message={}){
+        progress.stop();learning.invalidate();roomCapture={};
+        countdown->hide();
+        learn->setText(settings.room.isNull()?"Learn Background":"Relearn Background");
+        forget->setEnabled(!settings.room.isNull());
+        if(!message.isEmpty()){
+            countdown->setText(message);countdown->show();
+            QTimer::singleShot(3000,this,[this,message]{
+                if(!learning.isValid() && countdown->text()==message) countdown->hide();
+            });
+        }
+    }
+    void updateLearning(){
+        auto ms=learning.elapsed();
+        if(ms<RoomCapture::delay)
+            countdown->setText(QString("Step out of view · %1").arg((RoomCapture::delay-ms+999)/1000));
+        else if(ms<RoomCapture::end)
+            countdown->setText(QString("Stay out of view · Learning %1").arg((RoomCapture::end-ms+999)/1000));
+        else {
+            auto room=roomCapture.finish();
+            if(room.isNull()){finishLearning("Too few frames · Try again");return;}
+            settings.room=room;
+            finishLearning("Ready · Step back in");
+        }
+    }
     void refresh(){
+        learn->setEnabled(running && source->currentIndex()!=devices.size());
         QString status=running ? (output.label.isEmpty() ? "Preview only" : output.label) : "Ready";
         if(recorder.recorderState()!=QMediaRecorder::StoppedState) status+="   •   Recording";
         state->setText(status);
@@ -153,6 +184,7 @@ class Studio : public QWidget {
     }
     void stop(){
         cleanWindow.frame={};cleanWindow.close();
+        settings.room={};finishLearning();
         running=false;++generation;tick.stop();
         if(camera){camera->stop();capture.setCamera(nullptr);camera.reset();}
         live->setChecked(false);output.close();
@@ -295,6 +327,19 @@ public:
         cut=slider(vey,"Cutout %",settings.cut,0,100);
         blur=slider(vey,"Blur strength",settings.blur,1,60);
         choose->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+        auto overlay=new QVBoxLayout(preview);
+        countdown->setStyleSheet("background:#101c2b;color:#7be6c5;padding:12px;font-size:22px;font-weight:bold");
+        overlay->addWidget(countdown,0,Qt::AlignCenter);
+        countdown->hide();
+        row(vey,learn,forget);forget->setEnabled(false);
+        learn->setToolTip("Step out within 5 seconds and stay out for 3 seconds. Live output and recording continue.");
+        connect(&progress,&QTimer::timeout,this,&Studio::updateLearning);
+        connect(learn,&QPushButton::clicked,this,[this]{
+            if(learning.isValid()){finishLearning("Canceled");return;}
+            learning.start();learn->setText("Cancel");forget->setEnabled(false);
+            updateLearning();countdown->show();progress.start(50);
+        });
+        connect(forget,&QPushButton::clicked,this,[this]{settings.room={};finishLearning("Background cleared");});
         vey->addWidget(choose);hint->setObjectName("sub");hint->setWordWrap(true);vey->addWidget(hint);
         slider(luma,"Brightness",settings.light,-100,100);
         slider(luma,"Contrast",settings.contrast,0,200);
@@ -353,7 +398,10 @@ public:
         connect(&gif,&QMovie::finished,this,[this]{if(settings.mode==2&&!gif.fileName().isEmpty())gif.start();});
         capture.setVideoSink(&feed);
         connect(&feed,&QVideoSink::videoFrameChanged,this,[this](const QVideoFrame &f){
-            if(camera && f.isValid()) latest=f.toImage();
+            if(camera && f.isValid()){
+                latest=f.toImage();
+                if(learning.isValid()) roomCapture.sample(latest,int(learning.elapsed()));
+            }
         });
         connect(go,&QPushButton::clicked,this,[this]{if(running)stop();else start();});
         connect(live,&QPushButton::toggled,this,[this](bool on){
@@ -410,6 +458,17 @@ public:
         QTimer::singleShot(12000,this,[]{QCoreApplication::exit(7);});
     }
     void smoke(){
+        RoomCapture capture;
+        QImage room(320,180,QImage::Format_RGB32);room.fill(Qt::black);
+        capture.sample(room,4999);
+        if(capture.count || !capture.finish().isNull()){QCoreApplication::exit(14);return;}
+        for(int ms=5000;ms<8000;ms+=200) capture.sample(room,ms);
+        Settings test;test.room=capture.finish();
+        QImage a(256,256,QImage::Format_Grayscale8);a.fill(128);
+        refineRoom(a,room,test);
+        if(a.constBits()[0]>=100){QCoreApplication::exit(15);return;}
+        room.fill(Qt::white);a.fill(128);refineRoom(a,room,test);
+        if(a.constBits()[0]<=160){QCoreApplication::exit(16);return;}
         QImage edge(128,64,QImage::Format_RGB32);edge.fill(Qt::black);
         {QPainter p(&edge);p.fillRect(64,0,64,64,Qt::white);}
         auto soft=softFocus(edge,8);
@@ -441,7 +500,7 @@ public:
 
 int main(int argc,char **argv){
     QApplication app(argc,argv);
-    app.setApplicationName("VeylumaCam");app.setApplicationVersion("0.3.2");
+    app.setApplicationName("VeylumaCam");app.setApplicationVersion("0.3.3");
     auto args=app.arguments();
     if(args.contains("--test-camera")){
         Output o;
