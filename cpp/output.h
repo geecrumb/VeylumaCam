@@ -15,7 +15,7 @@ class Output {
     int fd=-1;
     QProcess pipe;
     QByteArray packed;
-    QString loopback() {
+    static QString loopback() {
         QDir nodes("/sys/class/video4linux");
         for(auto node:nodes.entryList({"video*"},QDir::Dirs)) {
             QFile name(nodes.filePath(node+"/name"));
@@ -34,6 +34,28 @@ class Output {
 #endif
 public:
     QString label;
+#ifdef Q_OS_LINUX
+    // Discover loopbacks by querying their driver. Never select a physical
+    // webcam as a sink, even if its display name matches a loopback.
+    static QList<QPair<QString,QString>> sinks(){
+        QList<QPair<QString,QString>> result;
+        QDir nodes("/sys/class/video4linux");
+        for(const auto &node:nodes.entryList({"video*"},QDir::Dirs)){
+            if(!QFileInfo(nodes.filePath(node)).canonicalFilePath().startsWith("/sys/devices/virtual/")) continue;
+            const auto path="/dev/"+node;
+            int candidate=::open(path.toLocal8Bit(),O_RDONLY|O_NONBLOCK|O_CLOEXEC);
+            if(candidate<0) continue;
+            v4l2_capability cap{};
+            if(ioctl(candidate,VIDIOC_QUERYCAP,&cap)==0 && QByteArray((char*)cap.driver)=="v4l2 loopback"){
+                auto flags=(cap.capabilities&V4L2_CAP_DEVICE_CAPS)?cap.device_caps:cap.capabilities;
+                if(flags&V4L2_CAP_VIDEO_OUTPUT)
+                    result.append(qMakePair(path,QString::fromLocal8Bit((char*)cap.card)));
+            }
+            ::close(candidate);
+        }
+        return result;
+    }
+#endif
     ~Output(){ close(); }
     void close() {
 #ifdef Q_OS_LINUX
@@ -51,12 +73,12 @@ public:
 #endif
         label.clear();
     }
-    QString start(QSize size,int fps,int backend) {
+    QString start(QSize size,int fps,int backend,QString selected={}) {
         close();
 #ifdef Q_OS_LINUX
-        QString path=loopback();
+        QString path=selected.isEmpty()?loopback():selected;
         if(backend==1 || (!backend && !path.isEmpty())){
-            if(path.isEmpty()) return "No VeylumaCam V4L2 device. Choose PipeWire or use Share window.";
+            if(path.isEmpty()) return "No VeylumaCam V4L2 device. Open Camera setup or select PipeWire for a compatible app.";
             fd=::open(path.toLocal8Bit(),O_RDWR|O_NONBLOCK|O_CLOEXEC);
             if(fd<0) return path+": "+QString::fromLocal8Bit(strerror(errno));
             v4l2_capability cap{};
@@ -78,13 +100,14 @@ public:
             rate.type=f.type;rate.parm.output.timeperframe={1,unsigned(fps)};
             ioctl(fd,VIDIOC_S_PARM,&rate);
             packed.resize(size.width()*size.height()*2);
-            label="VeylumaCam · "+path;
+            label=QString::fromLocal8Bit((char*)cap.card)+" · "+path;
         } else {
             pipe.start(QCoreApplication::applicationDirPath()+"/veylumacam-pw",
-                {QString::number(size.width()),QString::number(size.height()),QString::number(fps)});
+                {QString::number(size.width()),QString::number(size.height()),QString::number(fps),"--yuy2"});
             if(!pipe.waitForStarted(2500)||!pipe.waitForReadyRead(3000)||pipe.readLine().trimmed()!="READY"){
                 close();return "PipeWire unavailable. Check your desktop session or use V4L2.";
             }
+            packed.resize(size.width()*size.height()*2);
             label="VeylumaCam · PipeWire";
         }
 #elif defined(Q_OS_WIN)
@@ -111,7 +134,12 @@ public:
     }
     bool send(const QImage &im){
 #ifdef Q_OS_LINUX
-        if(fd>=0) {
+        if(fd<0){
+            if(pipe.state()!=QProcess::Running) return false;
+            if(pipe.bytesToWrite()) return true;
+        }
+        if(im.width()%2 || packed.size()!=im.width()*im.height()*2) return false;
+        {
             uchar *d=(uchar*)packed.data();
             for(int y=0;y<im.height();y++){
                 const uchar *p=im.constScanLine(y);
@@ -123,13 +151,10 @@ public:
                     d[3]=128+((112*r-94*g-18*b+256)>>9);
                 }
             }
+            if(fd<0) return pipe.write(packed)==packed.size();
             auto n=::write(fd,packed.constData(),packed.size());
             return n==packed.size() || (n<0 && errno==EAGAIN);
         }
-        if(pipe.state()!=QProcess::Running) return false;
-        if(pipe.bytesToWrite()) return true;
-        auto rgb=im.convertToFormat(QImage::Format_RGB888);
-        return pipe.write((const char*)rgb.constBits(),rgb.sizeInBytes())==rgb.sizeInBytes();
 #elif defined(Q_OS_WIN)
         auto img=im.scaled(1280,720).convertToFormat(QImage::Format_BGR888);
         auto header=reinterpret_cast<volatile quint64*>(view);

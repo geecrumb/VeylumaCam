@@ -12,7 +12,9 @@ struct Settings {
     int light=0, contrast=100, zoom=100, x=50, y=50, mode=0, cut=50, blur=20;
     int inspection=0;
     bool mirror=false;
-    QImage backdrop,room;
+    QImage backdrop,room,paint;
+    quint64 sessionId=0;
+    int stability=75;
 };
 
 inline QImage fit(const QImage &src,QSize size,int zoom=100,int x=50,int y=50) {
@@ -131,12 +133,81 @@ inline void refineRoom(QImage &alpha,const QImage &source,const Settings &s){
     }
 }
 
+// Hold a separate history of scores and binary decisions. Never feed an
+// already feathered edge back into the next mask.
+class Matte {
+    QImage scores,inside,previous;
+    quint64 sessionId=0;
+    qint64 roomKey=0;
+    int cut=-1,zoom=0,x=0,y=0;
+    bool mirror=false;
+public:
+    void reset(){scores={};inside={};previous={};}
+    void process(QImage &alpha,const QImage &rgb,const Settings &s){
+        const bool same=!scores.isNull() && scores.size()==alpha.size() &&
+            sessionId==s.sessionId && cut==s.cut && roomKey==s.room.cacheKey() &&
+            zoom==s.zoom && x==s.x && y==s.y && mirror==s.mirror;
+        sessionId=s.sessionId;cut=s.cut;roomKey=s.room.cacheKey();
+        zoom=s.zoom;x=s.x;y=s.y;mirror=s.mirror;
+        QImage current(alpha.size(),QImage::Format_Grayscale8);
+        for(int j=0;j<alpha.height();++j){
+            auto a=alpha.scanLine(j),out=current.scanLine(j);
+            auto old=same?scores.constScanLine(j):nullptr;
+            auto was=same?inside.constScanLine(j):nullptr;
+            auto src=rgb.constScanLine(j);
+            auto last=same?previous.constScanLine(j):nullptr;
+            for(int i=0;i<alpha.width();++i){
+                int threshold=124;
+                if(same && s.stability){
+                    int motion=0;
+                    for(int c=0;c<3;c++)
+                        motion=std::max(motion,std::abs(src[3*i+c]-last[3*i+c]));
+                    int hold=std::clamp(46-motion,0,36)*s.stability/36;
+                    // Large color changes follow the new video immediately.
+                    int weight=std::min(hold,86);
+                    a[i]=uchar((a[i]*(100-weight)+old[i]*weight+50)/100);
+                    threshold+=(was[i]?-1:1)*hold/3;
+                }
+                out[i]=a[i]>=threshold?255:0;
+            }
+        }
+        scores=alpha;inside=current;previous=rgb;
+        // Only boundary pixels can be translucent. Fill pinholes and reject
+        // isolated foreground specks using the eight adjacent decisions.
+        QImage matte(alpha.size(),QImage::Format_Grayscale8);
+        for(int j=0;j<alpha.height();++j){
+            auto a=current.constScanLine(std::max(0,j-1));
+            auto b=current.constScanLine(j);
+            auto c=current.constScanLine(std::min(alpha.height()-1,j+1));
+            auto out=matte.scanLine(j);
+            for(int i=0;i<alpha.width();++i){
+                int l=std::max(i-1,0),r=std::min(i+1,alpha.width()-1);
+                int n=(a[l]+a[i]+a[r]+b[l]+b[i]+b[r]+c[l]+c[i]+c[r])/255;
+                out[i]=n<=2?0:n>=7?255:uchar((n-2)*51);
+            }
+        }
+        alpha=matte;
+    }
+};
+
+inline void applyPaint(QImage &alpha,const QImage &paint){
+    if(paint.isNull() || paint.size()!=alpha.size()) return;
+    for(int y=0;y<alpha.height();++y){
+        auto a=alpha.scanLine(y);
+        auto p=paint.constScanLine(y);
+        for(int x=0;x<alpha.width();++x)
+            if(p[x]!=128) a[x]=p[x];
+    }
+}
+
 class Effects {
+    Matte matte;
 #ifndef PREVIEW_ONLY
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING,"VeylumaCam"};
     std::unique_ptr<Ort::Session> session;
 #endif
     QImage mask(const QImage &src,int cut,QImage &regions,const Settings &roomSettings,const QImage &raw) {
+        auto small=src.scaled(256,256,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB888);
         QImage alpha(256,256,QImage::Format_Grayscale8);
 #ifdef PREVIEW_ONLY
         Q_UNUSED(src)
@@ -151,7 +222,6 @@ class Effects {
             options.SetIntraOpNumThreads(std::clamp(QThread::idealThreadCount()/2,1,4));
             session=std::make_unique<Ort::Session>(env,data.constData(),size_t(data.size()),options);
         }
-        auto small=src.scaled(256,256,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB888);
         std::vector<float> input(256*256*3);
         for(size_t i=0;i<input.size();i++) input[i]=small.constBits()[i]/255.f;
         int64_t dims[]={1,256,256,3};
@@ -175,6 +245,7 @@ class Effects {
         }
 #endif
         refineRoom(alpha,raw,roomSettings);
+        matte.process(alpha,small,roomSettings);
         return alpha.scaled(src.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
                     .convertToFormat(QImage::Format_Grayscale8);
     }
@@ -184,6 +255,14 @@ public:
         QImage im=fit(src,s.size,s.zoom,s.x,s.y);
         if(im.isNull()) return {};
         if(s.mirror) im=im.mirrored(true,false);
+        inspection={};
+        QImage regions,alpha;
+        if(!s.mode && !s.inspection) matte.reset();
+        else {
+            if(s.inspection==2) regions=QImage(256,256,QImage::Format_RGB32);
+            alpha=mask(im,s.cut,regions,s,src);
+            applyPaint(alpha,s.paint);
+        }
         if(s.light || s.contrast!=100) {
             uchar lut[256];
             for(int i=0;i<256;i++) lut[i]=uchar(std::clamp((i-128)*s.contrast/100+128+s.light,0,255));
@@ -193,11 +272,6 @@ public:
                     for(int c=0;c<3;c++) row[c]=lut[row[c]];
             }
         }
-        inspection={};
-        if(!s.mode && !s.inspection) return im;
-        QImage regions;
-        if(s.inspection==2) regions=QImage(256,256,QImage::Format_RGB32);
-        auto alpha=mask(im,s.cut,regions,s,src);
         if(s.inspection==1) inspection=alpha;
         if(s.inspection==2){
             inspection=im.copy();

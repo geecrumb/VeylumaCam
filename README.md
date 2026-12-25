@@ -43,9 +43,9 @@ VeylumaCam now runs as a native C++ desktop app. Offline background effects and 
 
 | Platform | Package | Setup |
 | --- | --- | --- |
-| Windows x64 | [Setup.exe](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.3/VeylumaCam-0.3.3-Windows-x64-Setup.exe) | Close camera apps and approve the installer. It registers the 64-bit DirectShow camera. |
-| Linux x86-64 | [AppImage](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.3/VeylumaCam-0.3.3-Linux-x86_64.AppImage) | Mark the file executable in Properties, then open it. Use PipeWire with compatible apps. |
-| macOS Apple silicon | [Disk image](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.3/VeylumaCam-0.3.3-macOS-arm64.dmg) | Drag the app into Applications and grant camera access. **Preview and MP4 recording only.** Virtual camera output requires a signed Apple extension. |
+| Windows x64 | [Setup.exe](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.4/VeylumaCam-0.3.4-Windows-x64-Setup.exe) | Close camera apps and approve the installer. It registers the 64-bit DirectShow camera. |
+| Linux x86-64 | [AppImage](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.4/VeylumaCam-0.3.4-Linux-x86_64.AppImage) | Mark the file executable in Properties, then open it. Use PipeWire with compatible apps. |
+| macOS Apple silicon | [Disk image](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.4/VeylumaCam-0.3.4-macOS-arm64.dmg) | Drag the app into Applications and grant camera access. **Preview and MP4 recording only.** Virtual camera output requires a signed Apple extension. |
 
 These packages have no verified publisher signature or Apple notarization. Windows or macOS may warn or block installation. SHA-256 checksums accompany the release.
 
@@ -56,16 +56,19 @@ These packages have no verified publisher signature or Apple notarization. Windo
 3. Under **Luma**, adjust brightness, contrast, zoom and framing.
 4. On Windows or Linux, enable **Virtual camera** before opening the receiving app. Choose **VeylumaCam** as its camera. Select your microphone separately.
 
-**Discord on Linux** — Click **Start → Share window**. In Discord, share the **VeylumaCam Live** application window. This uses screen sharing, so you can leave Virtual camera off. No driver installation is required.
 
 MP4 recordings are silent. The bitrate control applies to recordings. Calling apps control network bitrate. All effects run locally. Keep confidential surroundings out of view because segmentation can miss fine edges.
 
 ## Discord on Linux
 
-The single x86-64 AppImage includes the offline model. If FUSE is unavailable, run `./VeylumaCam-0.3.3-Linux-x86_64.AppImage --appimage-extract-and-run` after marking it executable.
+1. Close Discord completely, including its tray process. In VeylumaCam, select the physical camera and press **Start**.
+2. Open **Cam → Camera setup** and select an unused V4L2 loopback. If the matching v4l2loopback module is already installed but inactive, **Load module** can activate it with system approval for this boot. This requires pkexec and a working authentication agent. No packages are installed.
+3. Enable **Virtual camera**. Check the device name and /dev/video path in the status bar. Open Discord, go to **User Settings → Voice & Video → Camera**, and choose the same name. An existing loopback can have a different name from VeylumaCam.
+4. Keep VeylumaCam running. Selecting the physical webcam in Discord bypasses the editor.
 
-- **Window sharing** works with apps that accept individual windows. Keep **VeylumaCam Live** open and unminimized. Share only that window so your controls and desktop stay private.
-- **Virtual camera** publishes to PipeWire on compatible desktops. Automatic prefers an existing VeylumaCam V4L2 device when available. Apps that only enumerate /dev/video devices need a loopback device for camera selection. The AppImage never installs kernel modules.
+**No loopback available?** Choose **PipeWire → Virtual camera** and allow camera access in [Discord Web](https://discord.com/app) using a browser with PipeWire camera support. Select **VeylumaCam** as the camera. Browser and desktop support vary. A client that only reads /dev/video devices needs a kernel loopback device. PipeWire alone cannot add one.
+
+The portable AppImage includes the offline model. If FUSE is unavailable, run `./VeylumaCam-0.3.4-Linux-x86_64.AppImage --appimage-extract-and-run` after marking it executable.
 
 ### Learn Background
 
@@ -79,7 +82,7 @@ Start your webcam and select **Vey → Learn Background** before joining a call.
 
 ### Inspect the cutout
 
-In **Vey**, switch the preview while your camera is running. Both diagnostic views are local. Virtual camera, MP4 and the Linux **VeylumaCam Live** window keep the normal output. Sharing the editor itself will expose your preview.
+In **Vey**, switch the preview while your camera is running. Both diagnostic views are local. The virtual camera and MP4 recorder use the normal output. Manual edits affect both.
 
 | Preview | What to look for |
 | --- | --- |
@@ -88,6 +91,10 @@ In **Vey**, switch the preview while your camera is running. Both diagnostic vie
 | **Output** | Check the actual result. Choose Blur or replacement to apply the mask. Original always sends the original background. |
 
 ### Fine-tune the cutout
+
+Increase **Stability %** for still scenes and lower it for fast motion. At zero the previous frame is ignored. **Cutout mask** makes a fixed brush toolbar available. Paint **Keep** to force white, **Remove** to force black or **Restore AI** to remove individual strokes. **Clear strokes** returns the entire frame to automatic detection. Edits apply to Blur and replacement. They are cleared on stop or reset.
+
+**Privacy:** Keep reveals an area of the original camera at fixed output coordinates. It does not follow a person. Check your strokes after moving or changing the framing.
 
 With Blur or replacement enabled, start at **Cutout 50%**. Move toward 70–85% to suppress uncertain objects such as a chair. Reduce it to recover hair or hands. This affects the whole mask. It cannot reliably remove an object the model confidently identifies as clothing. **Blur strength** only changes how soft the background looks.
 

@@ -85,10 +85,28 @@ jobs:
           timeout 9 ffmpeg -loglevel error -f v4l2 -i "$node" -frames:v 1 -vf scale=1:1 -pix_fmt rgb24 -f rawvideo pixel
           python3 -c 'r,g,b=open("pixel","rb").read(); print("Received RGB",r,g,b); assert r>180 and g<85 and b<55'
           wait $pid
+      - name: Read back processed YUY2 camera frames through PipeWire
+        run: |
+          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin wireplumber dbus-daemon gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-base
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          dbus-run-session -- bash -eu <<'VERIFY'
+          pipewire & server=$!
+          sleep 1
+          wireplumber & manager=$!
+          trap 'kill "$manager" "$server" || true' EXIT
+          sleep 2
+          QT_QPA_PLATFORM=offscreen ./*.AppImage --appimage-extract-and-run --test-camera &
+          sender=$!
+          sleep 3
+          pw-cli ls Node | grep -i veylumacam
+          timeout 8 gst-launch-1.0 -q pipewiresrc target-object=veylumacam num-buffers=3 ! videoconvert ! video/x-raw,format=RGB ! filesink location=frames.rgb
+          python3 -c 'data=open("frames.rgb","rb").read(); r,g,b=data[-3:]; print("PipeWire RGB",r,g,b); assert len(data)==1280*720*3*3 and r>180 and g<85 and b<55'
+          wait $sender
+          VERIFY
 
   publish:
     needs: [desktop, loopback]
-    if: github.event_name == 'push' && github.event.head_commit.message == 'Publish VeylumaCam 0.3.3 native desktop edition'
+    if: github.event_name == 'push' && github.event.head_commit.message == 'Publish VeylumaCam 0.3.4 native desktop edition'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -107,8 +125,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd packages
-          files=(VeylumaCam-0.3.3-Windows-x64-Setup.exe VeylumaCam-0.3.3-Linux-x86_64.AppImage VeylumaCam-0.3.3-macOS-arm64.dmg)
+          files=(VeylumaCam-0.3.4-Windows-x64-Setup.exe VeylumaCam-0.3.4-Linux-x86_64.AppImage VeylumaCam-0.3.4-macOS-arm64.dmg)
           sha256sum "${files[@]}" > SHA256SUMS.txt
-          gh release create v0.3.3 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "VeylumaCam 0.3.3 · Learn Background" --notes-file ../releases/0.3.3.md "${files[@]}" SHA256SUMS.txt
-          gh release view v0.3.3 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | tee release.json | jq -e '(.isDraft==false) and (.assets|length==4) and all(.assets[]; .size>0)'
-          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=success -f context=native/packages -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v0.3.3"
+          gh release create v0.3.4 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "VeylumaCam 0.3.4 · Stable cutouts and Linux camera output" --notes-file ../releases/0.3.4.md "${files[@]}" SHA256SUMS.txt
+          gh release view v0.3.4 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | tee release.json | jq -e '(.isDraft==false) and (.assets|length==4) and all(.assets[]; .size>0)'
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=success -f context=native/packages -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v0.3.4"

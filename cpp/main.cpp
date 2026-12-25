@@ -18,21 +18,6 @@ static QImage pattern(QSize s) {
     return im;
 }
 
-class CleanFeed : public QWidget {
-public:
-    QImage frame;
-    CleanFeed(){setWindowTitle("VeylumaCam Live");resize(960,540);}
-    void paintEvent(QPaintEvent *) override {
-        QPainter p(this);
-        p.fillRect(rect(),Qt::black);
-        if(frame.isNull()) return;
-        QRect target(QPoint(),frame.size().scaled(size(),Qt::KeepAspectRatio));
-        target.moveCenter(rect().center());
-        p.setRenderHint(QPainter::SmoothPixmapTransform);
-        p.drawImage(target,frame);
-    }
-};
-
 struct RenderedFrame { QImage output,inspection; int view=0; };
 
 class Studio : public QWidget {
@@ -49,8 +34,10 @@ class Studio : public QWidget {
     std::unique_ptr<QCamera> camera;
     QTimer tick;
     QElapsedTimer clock;
-    CleanFeed cleanWindow;
-    QPushButton *share=nullptr;
+    QPushButton *setup=nullptr,*clearPaint=new QPushButton("Clear strokes");
+    QComboBox *brush=new QComboBox;
+    QSpinBox *diameter=new QSpinBox;
+    QPoint stroke{-1,-1};
     QImage latest,last,diagnostic;
     QLabel *legend=new QLabel;
     int fps=30;
@@ -144,12 +131,81 @@ class Studio : public QWidget {
         for(auto w:{source,res,rate}) w->setEnabled(!running);
         go->setText(running?"Stop":"Start");
         live->setEnabled(running);
-        if(share) share->setEnabled(running);
+        if(setup) setup->setEnabled(!live->isChecked());
+        brush->setEnabled(running);
+        clearPaint->setEnabled(!settings.paint.isNull());
         record->setEnabled(running);
         backend->setEnabled(!live->isChecked());
         kbps->setEnabled(recorder.recorderState()==QMediaRecorder::StoppedState);
         record->setText(kbps->isEnabled()?"Record MP4":"Stop recording");
     }
+#ifdef Q_OS_LINUX
+    void rescan(){
+        auto old=backend->currentData(Qt::UserRole+1).toString();
+        while(backend->count()>2) backend->removeItem(2);
+        for(auto pair:Output::sinks()){
+            int i=backend->count();
+            backend->addItem(pair.second+" · "+pair.first,1);
+            backend->setItemData(i,pair.first,Qt::UserRole+1);
+            backend->setItemData(i,pair.second+" · "+pair.first,Qt::ToolTipRole);
+            if(pair.first==old) backend->setCurrentIndex(i);
+        }
+    }
+    void cameraSetup(){
+        rescan();
+        if(backend->count()>2){
+            QStringList names;
+            for(int i=2;i<backend->count();++i) names<<backend->itemText(i);
+            bool ok=false;
+            auto item=QInputDialog::getItem(this,"Discord camera",
+                "Select an unused loopback device. Start Virtual camera, then reopen Discord and choose this camera under Voice & Video.",
+                names,0,false,&ok);
+            if(ok) backend->setCurrentIndex(2+names.indexOf(item));
+            return;
+        }
+        bool loaded=QFileInfo::exists("/sys/module/v4l2loopback");
+        QString modprobe=QFileInfo::exists("/usr/sbin/modprobe")?"/usr/sbin/modprobe":"/usr/bin/modprobe";
+        bool available=!loaded && QFileInfo::exists("/usr/bin/pkexec") &&
+            QFileInfo::exists(modprobe) && QProcess::execute(modprobe,{"--dry-run","--ignore-install","v4l2loopback"})==0;
+        QMessageBox box(this);
+        box.setWindowTitle("Linux camera setup");
+        box.setText(loaded ? "No writable loopback camera was detected. Close other camera producers and check device permissions." :
+            available ? "Load the existing v4l2loopback module for this boot? The system will request administrator approval. No software is installed." :
+            "No usable loopback camera found. Apps that only list /dev/video devices need a compatible v4l2loopback module.");
+        box.setInformativeText("PipeWire works with compatible camera clients. Start Virtual camera before opening Discord Web in a browser with PipeWire camera support. Allow camera access and choose VeylumaCam.");
+        auto enable=available?box.addButton("Load module",QMessageBox::AcceptRole):nullptr;
+        auto pw=box.addButton("Select PipeWire",QMessageBox::ActionRole);
+        box.addButton(QMessageBox::Cancel);box.exec();
+        if(box.clickedButton()==pw){backend->setCurrentIndex(1);return;}
+        if(!enable || box.clickedButton()!=enable) return;
+        // Only the system module loader runs elevated. No user-supplied paths
+        // or arguments, no package install and no persistent configuration.
+        auto loader=new QProcess(this);
+        loader->setWorkingDirectory("/");
+        setup->setEnabled(false);live->setEnabled(false);
+        connect(loader,&QProcess::errorOccurred,this,[this,loader](QProcess::ProcessError code){
+            if(code==QProcess::FailedToStart){
+                loader->deleteLater();refresh();error("Unable to start system authorization.");
+            }
+        });
+        connect(loader,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,
+            [this,loader](int code,QProcess::ExitStatus status){
+                loader->deleteLater();refresh();
+                if(status!=QProcess::NormalExit || code!=0){
+                    error("Module was not loaded. Check authorization and kernel compatibility.");return;
+                }
+                QTimer::singleShot(900,this,[this]{
+                    if(live->isChecked()) return;
+                    rescan();
+                    for(int i=2;i<backend->count();++i)
+                        if(backend->itemText(i).startsWith("VeylumaCam · ")){backend->setCurrentIndex(i);return;}
+                    error("Camera not ready. Check device access, then reopen Camera setup.");
+                });
+            });
+        loader->start("/usr/bin/pkexec",{modprobe,"--ignore-install","v4l2loopback",
+            "devices=1","exclusive_caps=1","card_label=VeylumaCam"});
+    }
+#endif
     void setMode(int n) {
         settings.mode=n;
         cut->setEnabled(n || settings.inspection==1);
@@ -183,7 +239,7 @@ class Studio : public QWidget {
         mode->setCurrentIndex(2);setMode(2);
     }
     void stop(){
-        cleanWindow.frame={};cleanWindow.close();
+        settings.paint={};brush->setCurrentIndex(0);
         settings.room={};finishLearning();
         running=false;++generation;tick.stop();
         if(camera){camera->stop();capture.setCamera(nullptr);camera.reset();}
@@ -207,7 +263,7 @@ class Studio : public QWidget {
             }
         }
 #endif
-        ++generation;
+        settings.sessionId=++generation;
         settings.size=res->currentData().toSize();fps=rate->currentData().toInt();
         running=true;refresh();
         if(source->currentIndex()==devices.size()) latest=pattern(settings.size);
@@ -231,6 +287,33 @@ class Studio : public QWidget {
             if(running && id==generation && latest.isNull()){stop();error("No video. Check camera permissions and close other camera apps.");}
         });
     }
+    bool eventFilter(QObject *watched,QEvent *event) override {
+        if(watched!=preview || !brush->currentIndex() || !running || last.isNull())
+            return QWidget::eventFilter(watched,event);
+        if(event->type()==QEvent::MouseButtonRelease){stroke={-1,-1};return true;}
+        if(event->type()!=QEvent::MouseButtonPress && event->type()!=QEvent::MouseMove)
+            return QWidget::eventFilter(watched,event);
+        auto mouse=static_cast<QMouseEvent*>(event);
+        if(!(mouse->buttons()&Qt::LeftButton)) return false;
+        if(event->type()==QEvent::MouseButtonPress) stroke={-1,-1};
+        QRect frame=QStyle::alignedRect(Qt::LeftToRight,Qt::AlignCenter,
+            last.size().scaled(preview->size(),Qt::KeepAspectRatio),preview->rect());
+        QPoint pos=mouse->position().toPoint();
+        if(!frame.contains(pos)){stroke={-1,-1};return true;}
+        pos-=frame.topLeft();
+        QPoint p(pos.x()*last.width()/frame.width(),pos.y()*last.height()/frame.height());
+        if(settings.paint.isNull()){
+            settings.paint=QImage(last.size(),QImage::Format_Grayscale8);
+            settings.paint.fill(128);
+            clearPaint->setEnabled(true);
+        }
+        int v=brush->currentData().toInt();
+        QPainter paint(&settings.paint);
+        paint.setPen(QPen(QColor(v,v,v),diameter->value(),Qt::SolidLine,Qt::RoundCap));
+        if(stroke.x()<0) paint.drawPoint(p);else paint.drawLine(stroke,p);
+        stroke=p;
+        return true;
+    }
     void display(){
         const auto &shown=diagnostic.isNull()?last:diagnostic;
         if(!shown.isNull()) preview->setPixmap(QPixmap::fromImage(shown.scaled(preview->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation)));
@@ -241,7 +324,6 @@ class Studio : public QWidget {
         last=frame.output;
         diagnostic=frame.view==settings.inspection?frame.inspection:QImage();
         if(last.isNull()){stop();error("Frame processing failed. Check the installed model and media.");return;}
-        if(cleanWindow.isVisible()){cleanWindow.frame=last;cleanWindow.update();}
         display();
         if(!output.label.isEmpty() && !output.send(last)){
             live->setChecked(false);error("Camera disconnected. Start virtual output again.");
@@ -324,6 +406,28 @@ public:
             legend->setText(index==1 ? "Local only · White stays, black is replaced, gray blends." :
                 "Local only · <b style='color:#ffb64c'>Head</b> · <b style='color:#37e1c7'>Body + clothes</b> · <b style='color:#c587ff'>Accessories</b>");
         });
+        auto tools=new QWidget;
+        auto bar=new QHBoxLayout(tools);bar->setContentsMargins(0,0,0,0);
+        brush->addItem("View only",128);brush->addItem("Keep",255);
+        brush->addItem("Remove",0);brush->addItem("Restore AI",128);
+        diameter->setRange(4,240);diameter->setValue(48);diameter->setSuffix(" px");
+        bar->addWidget(new QLabel("Fixed mask"));bar->addWidget(brush);bar->addWidget(diameter);
+        bar->addWidget(clearPaint);bar->addStretch();
+        bar->addWidget(new QLabel("Keep always reveals the area, even when you move."));
+        root->insertWidget(2,tools);tools->hide();
+        preview->installEventFilter(this);
+        connect(inspect,&QComboBox::currentIndexChanged,this,[this,tools](int index){
+            tools->setVisible(index==1);
+            if(index!=1) brush->setCurrentIndex(0);
+        });
+        connect(brush,&QComboBox::currentIndexChanged,this,[this](int n){
+            stroke={-1,-1};preview->setCursor(n?Qt::CrossCursor:Qt::ArrowCursor);
+        });
+        connect(clearPaint,&QPushButton::clicked,this,[this]{
+            settings.paint={};clearPaint->setEnabled(false);stroke={-1,-1};
+        });
+        auto stability=slider(vey,"Stability %",settings.stability,0,100);
+        stability->setToolTip("Smooth changing edges. Lower for faster response.");
         cut=slider(vey,"Cutout %",settings.cut,0,100);
         blur=slider(vey,"Blur strength",settings.blur,1,60);
         choose->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
@@ -356,13 +460,14 @@ public:
         for(int w:{1280,1920,640}){int h=w*9/16;res->addItem(QString("%1 × %2").arg(w).arg(h),QSize(w,h));}
         for(int n:{30,25,15}) rate->addItem(QString::number(n)+" FPS",n);
         row(cam,res,rate);
-        backend->addItems({"Automatic","V4L2","PipeWire"});
+        backend->addItem("Automatic",0);
 #ifdef Q_OS_LINUX
-        share=new QPushButton("Share window");
-        row(cam,backend,share);
-        connect(share,&QPushButton::clicked,this,[this]{
-            cleanWindow.frame=last;cleanWindow.showNormal();cleanWindow.raise();cleanWindow.update();
-        });
+        backend->addItem("PipeWire",2);
+        setup=new QPushButton("Camera setup");
+        backend->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+        row(cam,backend,setup);
+        rescan();
+        connect(setup,&QPushButton::clicked,this,[this]{cameraSetup();});
 #else
         backend->setParent(this);backend->hide();
 #endif
@@ -373,7 +478,7 @@ public:
             live->hide();tip->setText("Preview and recording only. Camera output needs a signed extension.");
         }
 #elif defined(Q_OS_LINUX)
-        tip->setText("Discord: click Share window, then share VeylumaCam Live in your call.");
+        tip->setText("Discord desktop: check Camera setup. Enable Virtual camera before opening Discord.");
 #else
         tip->setText("Select VeylumaCam in your calling app after starting output.");
 #endif
@@ -384,6 +489,7 @@ public:
         connect(mirror,&QCheckBox::toggled,this,[this](bool on){settings.mirror=on;});
         connect(reset,&QPushButton::clicked,this,[this]{
             for(auto pair:defaults)pair.first->setValue(pair.second);
+            clearPaint->click();brush->setCurrentIndex(0);
             mirror->setChecked(false);mode->setCurrentIndex(0);
         });
         connect(choose,&QPushButton::clicked,this,[this]{
@@ -407,7 +513,7 @@ public:
         connect(live,&QPushButton::toggled,this,[this](bool on){
             if(!on)output.close();
             else {
-                QString msg=output.start(settings.size,fps,backend->currentIndex());
+                QString msg=output.start(settings.size,fps,backend->currentData().toInt(),backend->currentData(Qt::UserRole+1).toString());
                 if(!msg.isEmpty()){live->setChecked(false);error(msg);}
             }
             refresh();
@@ -458,6 +564,29 @@ public:
         QTimer::singleShot(12000,this,[]{QCoreApplication::exit(7);});
     }
     void smoke(){
+        // Stable surfaces should tolerate noisy scores. Motion and a new
+        // camera session must discard old foreground decisions.
+        Settings opts;
+        QImage probe(16,16,QImage::Format_RGB888);
+        probe.fill(Qt::black);
+        Matte filter;
+        QImage alpha(16,16,QImage::Format_Grayscale8);
+        alpha.fill(151);filter.process(alpha,probe,opts);
+        for(int i=0;i<20;++i){
+            alpha.fill(i%2?145:98);filter.process(alpha,probe,opts);
+            if(alpha.constBits()[0]!=255){QCoreApplication::exit(17);return;}
+        }
+        probe.fill(Qt::white);alpha.fill(0);filter.process(alpha,probe,opts);
+        if(alpha.constBits()[0]){QCoreApplication::exit(18);return;}
+        ++opts.sessionId;alpha.fill(150);filter.process(alpha,probe,opts);
+        if(alpha.constBits()[0]!=255){QCoreApplication::exit(19);return;}
+        alpha.fill(128);
+        opts.paint=QImage(16,16,QImage::Format_Grayscale8);opts.paint.fill(128);
+        opts.paint.bits()[0]=255;opts.paint.bits()[1]=0;
+        applyPaint(alpha,opts.paint);
+        if(alpha.constBits()[0]!=255 || alpha.constBits()[1] || alpha.constBits()[2]!=128){
+            QCoreApplication::exit(20);return;
+        }
         RoomCapture capture;
         QImage room(320,180,QImage::Format_RGB32);room.fill(Qt::black);
         capture.sample(room,4999);
@@ -479,12 +608,10 @@ public:
            personAlpha(shirt,1,1)>10){QCoreApplication::exit(11);return;}
         demo();
         settings.inspection=1;
-        if(share) share->click();
         mode->setCurrentIndex(1);
         QTimer::singleShot(25000,this,[]{QCoreApplication::exit(5);});
         connect(&pending,&QFutureWatcher<RenderedFrame>::finished,this,[this]{
             if(last.isNull()){QCoreApplication::exit(6);return;}
-            if(share && (!cleanWindow.isVisible() || cleanWindow.frame!=last)){QCoreApplication::exit(12);return;}
             if(diagnostic.size()!=last.size() || diagnostic==last){QCoreApplication::exit(13);return;}
             if(settings.mode==1){
                 settings.inspection=2;
@@ -500,13 +627,23 @@ public:
 
 int main(int argc,char **argv){
     QApplication app(argc,argv);
-    app.setApplicationName("VeylumaCam");app.setApplicationVersion("0.3.3");
+    app.setApplicationName("VeylumaCam");app.setApplicationVersion("0.3.4");
     auto args=app.arguments();
     if(args.contains("--test-camera")){
         Output o;
-        QString error=o.start({1280,720},30,args.contains("--v4l2")?1:2);
+        QString selected;
+#ifdef Q_OS_LINUX
+        if(args.contains("--v4l2")){
+            for(auto pair:Output::sinks()) if(pair.second=="VeylumaCam") selected=pair.first;
+            if(selected.isEmpty()){qWarning()<<"No V4L2 output found";return 21;}
+        }
+#endif
+        QString error=o.start({1280,720},30,args.contains("--v4l2")?1:2,selected);
         if(!error.isEmpty()){qWarning()<<error;return 3;}
-        QImage test(1280,720,QImage::Format_RGB32);test.fill(QColor(227,51,19));
+        QImage test(1280,720,QImage::Format_RGB32);test.fill(QColor(149,90,79));
+        Settings adjustment;adjustment.contrast=300;adjustment.light=36;
+        Effects effects;QImage debug;
+        test=effects.apply(test,adjustment,debug);
         QTimer timer;
         QObject::connect(&timer,&QTimer::timeout,[&]{if(!o.send(test))app.exit(4);});
         timer.start(33);QTimer::singleShot(9000,&app,&QCoreApplication::quit);
