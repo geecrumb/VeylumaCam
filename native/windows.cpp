@@ -68,9 +68,14 @@ public:
         bool valid=false;
         if(data) {
             auto header=reinterpret_cast<volatile ULONGLONG*>(data);
-            ULONGLONG seq=header[0];
-            MemoryBarrier();
-            if(seq && !(seq&1) && GetTickCount64()-header[1]<1000) {
+            // The producer may be copying a frame at the instant we read.
+            // Retry within a fraction of a frame, never reuse stale pixels.
+            for(int attempt=0;attempt<5 && !valid;++attempt) {
+                if(attempt) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                ULONGLONG seq=header[0];
+                MemoryBarrier();
+                if(!seq || (!(seq&1) && GetTickCount64()-header[1]>=1000)) break;
+                if(seq&1) continue;
                 memcpy(out,data+16,length);
                 MemoryBarrier();
                 valid=seq==header[0];
