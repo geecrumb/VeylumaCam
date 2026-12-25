@@ -10,6 +10,7 @@
 struct Settings {
     QSize size{1280,720};
     int light=0, contrast=100, zoom=100, x=50, y=50, mode=0, cut=50, blur=20;
+    int inspection=0;
     bool mirror=false;
     QImage backdrop;
 };
@@ -69,17 +70,26 @@ inline uchar personAlpha(const float *p,float sum,float t){
     return uchar(255*u*u*(3-2*u)+.5f);
 }
 
+inline QRgb regionColor(int category) {
+    switch(category){
+        case 1: case 3: return qRgb(255,182,76);
+        case 2: case 4: return qRgb(55,225,199);
+        case 5: return qRgb(197,135,255);
+        default: return qRgb(12,18,30);
+    }
+}
+
 class Effects {
 #ifndef PREVIEW_ONLY
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING,"VeylumaCam"};
     std::unique_ptr<Ort::Session> session;
 #endif
-    QImage mask(const QImage &src,int cut) {
+    QImage mask(const QImage &src,int cut,QImage &regions) {
         QImage alpha(256,256,QImage::Format_Grayscale8);
 #ifdef PREVIEW_ONLY
         Q_UNUSED(src)
         Q_UNUSED(cut)
-        alpha.fill(0);
+        alpha.fill(0);if(!regions.isNull()) regions.fill(regionColor(0));
 #else
         if(!session) {
             QFile model(":/model.onnx");
@@ -107,6 +117,8 @@ class Effects {
         for(int i=0;i<256*256;i++,p+=6) {
             float peak=*std::max_element(p,p+6), sum=0, prob[6];
             for(int j=0;j<6;j++) sum+=(prob[j]=std::exp(p[j]-peak));
+            if(!regions.isNull())
+                regions.setPixel(i%256,i/256,regionColor(int(std::max_element(p,p+6)-p)));
             a[i]=personAlpha(prob,sum,t);
         }
 #endif
@@ -115,7 +127,7 @@ class Effects {
     }
 
 public:
-    QImage apply(QImage src,const Settings &s) {
+    QImage apply(QImage src,const Settings &s,QImage &inspection) {
         QImage im=fit(src,s.size,s.zoom,s.x,s.y);
         if(im.isNull()) return {};
         if(s.mirror) im=im.mirrored(true,false);
@@ -128,8 +140,19 @@ public:
                     for(int c=0;c<3;c++) row[c]=lut[row[c]];
             }
         }
+        inspection={};
+        if(!s.mode && !s.inspection) return im;
+        QImage regions;
+        if(s.inspection==2) regions=QImage(256,256,QImage::Format_RGB32);
+        auto alpha=mask(im,s.cut,regions);
+        if(s.inspection==1) inspection=alpha;
+        if(s.inspection==2){
+            inspection=im.copy();
+            QPainter paint(&inspection);
+            paint.setOpacity(.68);
+            paint.drawImage(im.rect(),regions);
+        }
         if(!s.mode) return im;
-        auto alpha=mask(im,s.cut);
         QImage bg;
         if(s.mode==2 && !s.backdrop.isNull()) bg=fit(s.backdrop,s.size);
         else bg=softFocus(im,s.blur);

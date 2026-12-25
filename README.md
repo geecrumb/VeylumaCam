@@ -43,9 +43,9 @@ VeylumaCam now runs as a native C++ desktop app. Offline background effects and 
 
 | Platform | Package | Setup |
 | --- | --- | --- |
-| Windows x64 | [Setup.exe](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.1/VeylumaCam-0.3.1-Windows-x64-Setup.exe) | Close camera apps and approve the installer. It registers the 64-bit DirectShow camera. |
-| Linux x86-64 | [AppImage](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.1/VeylumaCam-0.3.1-Linux-x86_64.AppImage) | Mark the file executable in Properties, then open it. Use PipeWire with compatible apps. |
-| macOS Apple silicon | [Disk image](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.1/VeylumaCam-0.3.1-macOS-arm64.dmg) | Drag the app into Applications and grant camera access. **Preview and MP4 recording only.** Virtual camera output requires a signed Apple extension. |
+| Windows x64 | [Setup.exe](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.2/VeylumaCam-0.3.2-Windows-x64-Setup.exe) | Close camera apps and approve the installer. It registers the 64-bit DirectShow camera. |
+| Linux x86-64 | [AppImage](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.2/VeylumaCam-0.3.2-Linux-x86_64.AppImage) | Mark the file executable in Properties, then open it. Use PipeWire with compatible apps. |
+| macOS Apple silicon | [Disk image](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.2/VeylumaCam-0.3.2-macOS-arm64.dmg) | Drag the app into Applications and grant camera access. **Preview and MP4 recording only.** Virtual camera output requires a signed Apple extension. |
 
 These packages have no verified publisher signature or Apple notarization. Windows or macOS may warn or block installation. SHA-256 checksums accompany the release.
 
@@ -62,10 +62,20 @@ MP4 recordings are silent. The bitrate control applies to recordings. Calling ap
 
 ## Discord on Linux
 
-The single x86-64 AppImage includes the offline model. If FUSE is unavailable, run `./VeylumaCam-0.3.1-Linux-x86_64.AppImage --appimage-extract-and-run` after marking it executable.
+The single x86-64 AppImage includes the offline model. If FUSE is unavailable, run `./VeylumaCam-0.3.2-Linux-x86_64.AppImage --appimage-extract-and-run` after marking it executable.
 
 - **Window sharing** works with apps that accept individual windows. Keep **VeylumaCam Live** open and unminimized. Share only that window so your controls and desktop stay private.
 - **Virtual camera** publishes to PipeWire on compatible desktops. Automatic prefers an existing VeylumaCam V4L2 device when available. Apps that only enumerate /dev/video devices need a loopback device for camera selection. The AppImage never installs kernel modules.
+
+### Inspect the cutout
+
+In **Vey**, switch the preview while your camera is running. Both diagnostic views are local. Virtual camera, MP4 and the Linux **VeylumaCam Live** window keep the normal output. Sharing the editor itself will expose your preview.
+
+| Preview | What to look for |
+| --- | --- |
+| **Head & body** | Amber shows hair and face, turquoise shows body skin and clothing, violet shows accessories. Dark areas are classified as background. This shows the model's strongest prediction before Cutout is applied. |
+| **Cutout mask** | White keeps the person, black replaces the background and gray blends both. Adjust **Cutout %** here to see which areas change. |
+| **Output** | Check the actual result. Choose Blur or replacement to apply the mask. Original always sends the original background. |
 
 ### Fine-tune the cutout
 

@@ -33,9 +33,11 @@ public:
     }
 };
 
+struct RenderedFrame { QImage output,inspection; int view=0; };
+
 class Studio : public QWidget {
     Effects engine;
-    QFutureWatcher<QImage> pending;
+    QFutureWatcher<RenderedFrame> pending;
     Output output;
     Settings settings;
     QMediaCaptureSession capture, writer;
@@ -49,7 +51,8 @@ class Studio : public QWidget {
     QElapsedTimer clock;
     CleanFeed cleanWindow;
     QPushButton *share=nullptr;
-    QImage latest,last;
+    QImage latest,last,diagnostic;
+    QLabel *legend=new QLabel;
     int fps=30;
     bool running=false, closing=false;
     quint64 generation=0, submitted=0;
@@ -118,7 +121,7 @@ class Studio : public QWidget {
     }
     void setMode(int n) {
         settings.mode=n;
-        cut->setEnabled(n);
+        cut->setEnabled(n || settings.inspection==1);
         blur->setEnabled(n==1 || (n==2 && settings.backdrop.isNull()));
         if(n!=2) {player.pause();gif.setPaused(true);}
         else {
@@ -153,7 +156,7 @@ class Studio : public QWidget {
         running=false;++generation;tick.stop();
         if(camera){camera->stop();capture.setCamera(nullptr);camera.reset();}
         live->setChecked(false);output.close();
-        recorder.stop();latest={};last={};
+        recorder.stop();latest={};last={};diagnostic={};
         preview->setText("Choose a camera and click Start");
         refresh();
     }
@@ -197,11 +200,14 @@ class Studio : public QWidget {
         });
     }
     void display(){
-        if(!last.isNull()) preview->setPixmap(QPixmap::fromImage(last.scaled(preview->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation)));
+        const auto &shown=diagnostic.isNull()?last:diagnostic;
+        if(!shown.isNull()) preview->setPixmap(QPixmap::fromImage(shown.scaled(preview->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation)));
     }
     void present(){
         if(!running||submitted!=generation) return;
-        last=pending.result();
+        auto frame=pending.result();
+        last=frame.output;
+        diagnostic=frame.view==settings.inspection?frame.inspection:QImage();
         if(last.isNull()){stop();error("Frame processing failed. Check the installed model and media.");return;}
         if(cleanWindow.isVisible()){cleanWindow.frame=last;cleanWindow.update();}
         display();
@@ -274,6 +280,18 @@ public:
         auto luma=panel("Luma","Light & framing","#ffce91");
         auto cam=panel("Cam","Camera & output","#8ebffd");
         mode->addItems({"Original","Blur","Image, GIF or video"});vey->addWidget(mode);
+        auto inspect=new QComboBox;
+        inspect->addItems({"Preview: Output","Preview: Cutout mask","Preview: Head & body"});
+        vey->addWidget(inspect);
+        legend->setWordWrap(true);legend->hide();vey->addWidget(legend);
+        connect(inspect,&QComboBox::currentIndexChanged,this,[this](int index){
+            settings.inspection=index;
+            diagnostic={};display();
+            cut->setEnabled(settings.mode || index==1);
+            legend->setVisible(index!=0);
+            legend->setText(index==1 ? "Local only · White stays, black is replaced, gray blends." :
+                "Local only · <b style='color:#ffb64c'>Head</b> · <b style='color:#37e1c7'>Body + clothes</b> · <b style='color:#c587ff'>Accessories</b>");
+        });
         cut=slider(vey,"Cutout %",settings.cut,0,100);
         blur=slider(vey,"Blur strength",settings.blur,1,60);
         choose->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
@@ -353,14 +371,19 @@ public:
             if(closing&&s==QMediaRecorder::StoppedState)QTimer::singleShot(0,this,&QWidget::close);
         });
         connect(&recorder,&QMediaRecorder::errorOccurred,this,[this](auto,QString msg){error(msg);});
-        connect(&pending,&QFutureWatcher<QImage>::finished,this,&Studio::present);
+        connect(&pending,&QFutureWatcher<RenderedFrame>::finished,this,&Studio::present);
         tick.setTimerType(Qt::PreciseTimer);
         connect(&tick,&QTimer::timeout,this,[this]{
             if(latest.isNull()||pending.isRunning()) return;
             submitted=generation;
             pending.setFuture(QtConcurrent::run([this,frame=latest,config=settings]{
-                try{return engine.apply(frame,config);}
-                catch(const std::exception &e){qWarning()<<e.what();return QImage();}
+                try{
+                    RenderedFrame result;
+                    result.view=config.inspection;
+                    result.output=engine.apply(frame,config,result.inspection);
+                    return result;
+                }
+                catch(const std::exception &e){qWarning()<<e.what();return RenderedFrame{};}
             }));
         });
         setMode(0);refresh();
@@ -396,13 +419,16 @@ public:
         if(tones.size()<20 || personAlpha(shirt,1,0)<210 || personAlpha(arm,1,0)<210 ||
            personAlpha(shirt,1,1)>10){QCoreApplication::exit(11);return;}
         demo();
+        settings.inspection=1;
         if(share) share->click();
         mode->setCurrentIndex(1);
         QTimer::singleShot(25000,this,[]{QCoreApplication::exit(5);});
-        connect(&pending,&QFutureWatcher<QImage>::finished,this,[this]{
+        connect(&pending,&QFutureWatcher<RenderedFrame>::finished,this,[this]{
             if(last.isNull()){QCoreApplication::exit(6);return;}
             if(share && (!cleanWindow.isVisible() || cleanWindow.frame!=last)){QCoreApplication::exit(12);return;}
+            if(diagnostic.size()!=last.size() || diagnostic==last){QCoreApplication::exit(13);return;}
             if(settings.mode==1){
+                settings.inspection=2;
                 settings.backdrop=QImage(320,180,QImage::Format_RGB32);
                 settings.backdrop.fill(QColor(250,15,164));mode->setCurrentIndex(2);
             } else if(last.pixelColor(120,100).red()>190 && last.pixelColor(120,100).green()<80) {
@@ -415,7 +441,7 @@ public:
 
 int main(int argc,char **argv){
     QApplication app(argc,argv);
-    app.setApplicationName("VeylumaCam");app.setApplicationVersion("0.3.1");
+    app.setApplicationName("VeylumaCam");app.setApplicationVersion("0.3.2");
     auto args=app.arguments();
     if(args.contains("--test-camera")){
         Output o;
