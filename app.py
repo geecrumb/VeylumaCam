@@ -80,7 +80,11 @@ class Engine(QThread):
                 due = max(due+1/self.fps,time.monotonic())
                 self.msleep(max(0,int((due-time.monotonic())*1000)))
         except Exception as error:
-            self.failure.emit(str(error))
+            if '--smoke-test' in sys.argv:
+                import traceback
+                self.failure.emit(traceback.format_exc())
+            else:
+                self.failure.emit(str(error))
         finally:
             for obj in (camera,record,media,people.model if people else None):
                 if obj:

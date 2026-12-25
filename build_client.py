@@ -55,6 +55,18 @@ def main():
         smoke(bundle / "Contents/MacOS/VeylumaCam")
         run("ditto", "-c", "-k", "--keepParent", bundle, output / "VeylumaCam-macOS-arm64.zip")
     else:
+        # MediaPipe loads this library by exact filename via ctypes. PyInstaller
+        # can classify the .so as a CPython extension and rename it.
+        import importlib.util
+        mp_root = Path(importlib.util.find_spec("mediapipe").origin).parent
+        lib = Path("tasks/c/libmediapipe.so")
+        dest = folder / "_internal/mediapipe" / lib
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        print("MediaPipe library before staging:",list(dest.parent.glob("*.so*")),flush=True)
+        if dest.is_symlink():
+            dest.unlink()
+        shutil.copy2(mp_root / lib, dest)
+        run("ldd", dest, env=dict(os.environ, LD_LIBRARY_PATH=str((folder/"_internal").resolve())))
         shutil.copy2("veylumacam-pw",folder)
         folder.joinpath("AppRun").symlink_to("VeylumaCam")
         folder.joinpath("veyluma.desktop").write_text(
