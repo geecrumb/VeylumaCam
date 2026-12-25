@@ -28,7 +28,7 @@ jobs:
         with:
           version: '6.8.3'
           arch: ${{ matrix.arch }}
-          modules: 'qtmultimedia'
+          modules: 'qtmultimedia qtimageformats'
           cache: true
       - name: System build dependencies
         if: runner.os == 'Linux'

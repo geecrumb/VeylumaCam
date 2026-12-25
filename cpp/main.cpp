@@ -1047,7 +1047,8 @@ int main(int argc,char **argv){
     }
     Studio studio;studio.show();
     if(args.contains("--test-record"))studio.testRecording(args.last());
-    if(args.contains("--smoke-test"))studio.smoke();
+    // Even early failures must reach the caller through the running event loop.
+    if(args.contains("--smoke-test"))QTimer::singleShot(0,&studio,&Studio::smoke);
     if(args.contains("--screenshot")){
         studio.demo();
         for(auto combo:studio.findChildren<QComboBox*>())

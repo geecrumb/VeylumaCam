@@ -44,7 +44,7 @@ To capture all four README views from a sample you have permission to publish, r
 
 ## Windows and macOS
 
-Use the same CMake commands with the platform's Qt SDK. Run `packaging/prepare.sh` in Bash with `RUNNER_OS=Windows` or `RUNNER_OS=macOS`. The workflow pins Qt 6.8.3.
+Use the same CMake commands with the platform's Qt SDK. Run `packaging/prepare.sh` in Bash with `RUNNER_OS=Windows` or `RUNNER_OS=macOS`. The workflow pins Qt 6.8.3 with the `qtmultimedia` and `qtimageformats` modules. The latter provides the WebP plugin used by the built-in scenes.
 
 - **Windows x64** uses Visual Studio 2022, the Windows SDK, ImageMagick, windeployqt and Inno Setup 6. CMake fetches the pinned DirectShow base classes. The CI packaging script installs the result and registers the camera on the runner. Run that step only in an environment intended for installation tests.
 - **macOS arm64** uses Xcode, macdeployqt and hdiutil. The public DMG is ad hoc signed. The [camera extension](macOS.md) is compiled separately and excluded.
