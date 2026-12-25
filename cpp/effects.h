@@ -243,7 +243,7 @@ inline void applyPaint(QImage &alpha,const QImage &paint){
 class Effects {
     Matte matte;
     PersonTracker tracker;
-    quint64 session=0;
+    quint64 cameraSession=0;
     bool flipped=false;
     Pose pose;
 #ifndef PREVIEW_ONLY
@@ -304,8 +304,8 @@ class Effects {
 public:
     Pose currentPose() const {return pose;}
     QImage apply(QImage src,const Settings &s,QImage &inspection,QImage *drawing=nullptr) {
-        if(session!=s.sessionId || s.mirror!=flipped){
-            tracker.reset();session=s.sessionId;flipped=s.mirror;
+        if(cameraSession!=s.sessionId || s.mirror!=flipped){
+            tracker.reset();cameraSession=s.sessionId;flipped=s.mirror;
         }
         pose={};
         QImage im=fit(src,s.size,s.zoom,s.x,s.y);
