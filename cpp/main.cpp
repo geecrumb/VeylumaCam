@@ -384,7 +384,17 @@ public:
         auto mark=new QLabel;mark->setPixmap(windowIcon().pixmap(52));mark->setFixedSize(56,52);
         auto name=new QLabel("VeylumaCam");name->setStyleSheet("color:#79e6c6;font-weight:bold;font-size:25px");
         state->setAlignment(Qt::AlignRight|Qt::AlignVCenter);state->setObjectName("sub");
-        row(root,mark,name,state);
+        auto version=new QLabel("v"+QCoreApplication::applicationVersion());
+        version->setObjectName("appVersion");
+        version->setStyleSheet("background:#1d3040;color:#a6dace;border-radius:6px;padding:3px 8px;font-size:13px");
+        auto header=new QHBoxLayout;
+        header->setSpacing(10);
+        header->addWidget(mark);
+        header->addWidget(name);
+        header->addWidget(version,0,Qt::AlignVCenter);
+        header->addStretch();
+        header->addWidget(state);
+        root->addLayout(header);
         preview->setAlignment(Qt::AlignCenter);
         preview->setText("Choose a camera and click Start");
         preview->setStyleSheet("background:#080e18;color:#97acc8;border-radius:12px");
@@ -564,6 +574,12 @@ public:
         QTimer::singleShot(12000,this,[]{QCoreApplication::exit(7);});
     }
     void smoke(){
+        auto badge=findChild<QLabel*>("appVersion");
+        if(!badge || !badge->isVisible() || QCoreApplication::applicationVersion().isEmpty() ||
+           badge->text()!="v"+QCoreApplication::applicationVersion()){
+            qWarning()<<"Application version missing from the header";
+            QCoreApplication::exit(22);return;
+        }
         // Stable surfaces should tolerate noisy scores. Motion and a new
         // camera session must discard old foreground decisions.
         Settings opts;
@@ -627,7 +643,7 @@ public:
 
 int main(int argc,char **argv){
     QApplication app(argc,argv);
-    app.setApplicationName("VeylumaCam");app.setApplicationVersion("0.3.4");
+    app.setApplicationName("VeylumaCam");app.setApplicationVersion(QStringLiteral(VEYLUMACAM_VERSION));
     auto args=app.arguments();
     if(args.contains("--test-camera")){
         Output o;
