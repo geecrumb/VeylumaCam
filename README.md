@@ -1,6 +1,4 @@
-<img align="right" src="docs/logo.png" width="116" alt="VeylumaCam logo">
-
-# VeylumaCam
+<h1><img src="docs/logo.png" width="72" height="72" align="middle" alt=""> VeylumaCam</h1>
 
 **VeylumaCam was created with ChatGPT Astra.**
 
