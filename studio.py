@@ -1,4 +1,7 @@
 """Frame processing and local output. All images are RGB."""
+import hashlib
+import sys
+import tempfile
 import shutil
 import subprocess
 import time
@@ -9,6 +12,39 @@ import numpy as np
 from PIL import Image, ImageFilter, ImageOps
 
 MODEL = 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite'
+
+
+MODEL_SHA = 'c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0'
+BUNDLED = Path(__file__).resolve().parent/'model'/'people-v1.tflite'
+
+
+def verified(data):
+    if hashlib.sha256(data).hexdigest() != MODEL_SHA:
+        raise ValueError('Segmentation model checksum mismatch. Please reinstall the client.')
+    return data
+
+
+def download_model(target):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with urllib.request.urlopen(MODEL, timeout=45) as response:
+        data = verified(response.read(24*1024*1024))
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+        tmp.write(data)
+    Path(tmp.name).replace(target)
+    return data
+
+
+def model_bytes():
+    if BUNDLED.is_file():
+        return verified(BUNDLED.read_bytes())
+    if getattr(sys, 'frozen', False):
+        raise FileNotFoundError('Missing offline model. Please reinstall the complete package.')
+    cache = Path.home()/'.veylumacam'/BUNDLED.name
+    if cache.is_file():
+        data = cache.read_bytes()
+        if hashlib.sha256(data).hexdigest() == MODEL_SHA:
+            return data
+    return download_model(cache)
 
 
 def ffmpeg():
@@ -36,19 +72,9 @@ class People:
     def __init__(self):
         import mediapipe as mp
         self.mp = mp
-        path = Path.home()/'.veylumacam'/'people-v1.tflite'
-        if not path.exists():
-            path.parent.mkdir(exist_ok=True)
-            with urllib.request.urlopen(MODEL, timeout=20) as response:
-                data = response.read()
-            if data[4:8] != b'TFL3':
-                raise ValueError('Invalid model file')
-            tmp = path.with_suffix('.part')
-            tmp.write_bytes(data)
-            tmp.replace(path)
         vision = mp.tasks.vision
         self.model = vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(
-            base_options=mp.tasks.BaseOptions(model_asset_buffer=path.read_bytes()),
+            base_options=mp.tasks.BaseOptions(model_asset_buffer=model_bytes()),
             output_confidence_masks=True, output_category_mask=False))
 
     def mask(self, image):

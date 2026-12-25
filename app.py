@@ -1,4 +1,5 @@
 import sys
+import os
 import time
 from pathlib import Path
 from collections import deque
@@ -187,7 +188,8 @@ class Studio(QWidget):
         slider('blur','Blur strength',1,60,20)
         self.file = QPushButton('Choose media…')
         right.addWidget(self.file)
-        info = QLabel('The first background effect downloads a model from Google. Frames are processed locally.')
+        info = QLabel('Background effects work offline. Frames are processed locally.'
+                      if getattr(sys,'frozen',False) else 'Source builds download the model once. Frames are processed locally.')
         info.setWordWrap(True)
         info.setStyleSheet('color:#99abc3;font-size:12px')
         right.addWidget(info)
@@ -328,6 +330,10 @@ class Studio(QWidget):
             w.setEnabled(False)
 
     def error(self,message):
+        if '--smoke-test' in sys.argv and 'VEYLUMA_CHECK' in os.environ:
+            Path(os.environ['VEYLUMA_CHECK']).write_text(message)
+            self.close()
+            return
         QMessageBox.warning(self,'VeylumaCam',message)
 
     def finished(self):
@@ -353,12 +359,19 @@ if __name__ == '__main__':
     window = Studio()
     window.show()
     if '--smoke-test' in sys.argv:
-        import os
         import mediapipe
         from camera import open_camera
         from studio import ffmpeg
         import subprocess
         subprocess.run([ffmpeg(), '-version'], check=True, stdout=subprocess.DEVNULL)
+        import urllib.request
+        def block_download(*args, **kwargs):
+            raise RuntimeError("Unexpected network request in offline test")
+        urllib.request.urlopen = block_download
+        result_path = Path(os.environ['VEYLUMA_CHECK'])
+        backdrop = result_path.with_suffix('.png')
+        Image.new('RGB',(320,180),(250,15,164)).save(backdrop)
+        window.mode.setCurrentIndex(1)
         window.source.setCurrentIndex(window.source.count()-1)
         window.toggle()
 
@@ -367,7 +380,16 @@ if __name__ == '__main__':
             if pix is None or pix.isNull():
                 QTimer.singleShot(100,verify_preview)
                 return
-            Path(os.environ['VEYLUMA_CHECK']).write_text('preview ok')
+            if window.mode.currentIndex() == 1:
+                window.path = str(backdrop)
+                window.mode.setCurrentIndex(2)
+                QTimer.singleShot(100,verify_preview)
+                return
+            color = pix.toImage().pixelColor(pix.width()//8,pix.height()//8)
+            if color.red() < 190 or color.blue() < 110 or color.green() > 80:
+                QTimer.singleShot(100,verify_preview)
+                return
+            result_path.write_text('offline blur and replacement ok')
             window.close()
 
         QTimer.singleShot(100,verify_preview)

@@ -17,3 +17,4 @@ mac-build/
 .env
 appimagetool
 veylumacam-pw
+model/*.tflite

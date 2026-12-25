@@ -15,18 +15,22 @@ def smoke(*cmd):
         result = Path(temp) / "preview.txt"
         env = dict(os.environ, QT_QPA_PLATFORM="offscreen", VEYLUMA_CHECK=str(result))
         run(*cmd, "--smoke-test", env=env, timeout=120)
-        if result.read_text() != "preview ok":
+        status = result.read_text() if result.exists() else 'No preview result'
+        print('Packaged client:',status,flush=True)
+        if status != "offline blur and replacement ok":
             raise RuntimeError("The packaged preview did not start")
 
 
 def main():
+    from studio import download_model, BUNDLED
+    download_model(BUNDLED)
     signing = sys.platform == "darwin" and bool(os.environ.get("APPLE_SIGN_IDENTITY"))
     flags = []
     if signing:
         run("bash", "native/mac/build.sh")
         flags = ["--codesign-identity", os.environ["APPLE_SIGN_IDENTITY"]]
     run(sys.executable, "-m", "PyInstaller", *flags, "--noconfirm", "--windowed",
-        "--onedir", "--name", "VeylumaCam", "--collect-all", "mediapipe",
+        "--add-data", "model:model", "--onedir", "--name", "VeylumaCam", "--collect-all", "mediapipe",
         "--collect-all", "imageio_ffmpeg",
         "--hidden-import", "PIL.ImageQt", "--exclude-module", "PyQt6",
         "--exclude-module", "PyQt5", "--osx-bundle-identifier", "com.geecrumb.veylumacam",

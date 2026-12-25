@@ -54,3 +54,22 @@ class Tests(unittest.TestCase):
         bg = Backdrop(path,self.size)
         self.addCleanup(bg.close)
         self.assertGreater(bg.get().getpixel((1,1))[0],200)
+
+
+class ModelTests(unittest.TestCase):
+    def test_offline_bundle(self):
+        import studio
+        import hashlib
+        from unittest.mock import patch
+        with TemporaryDirectory() as tmp, patch.object(studio.sys, 'frozen', True, create=True), \
+                patch.object(studio, 'BUNDLED', Path(tmp)/'model'), \
+                patch.object(studio.urllib.request, 'urlopen') as network:
+            with self.assertRaises(FileNotFoundError):
+                studio.model_bytes()
+            studio.BUNDLED.write_bytes(b'wrong')
+            with self.assertRaises(ValueError):
+                studio.model_bytes()
+            studio.BUNDLED.write_bytes(b'valid')
+            with patch.object(studio, 'MODEL_SHA', hashlib.sha256(b'valid').hexdigest()):
+                self.assertEqual(studio.model_bytes(), b'valid')
+            network.assert_not_called()

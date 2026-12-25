@@ -80,7 +80,7 @@ Open [Desktop test clients](https://github.com/geecrumb/VeylumaCam/actions/workf
 
 ## Privacy and limitations
 
-The first background effect downloads a [MediaPipe segmentation model](https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter) from Google to `~/.veylumacam/`. VeylumaCam processes frames locally. Hair, fast movement and people at the edge of the frame can cause gaps in the mask. Keep sensitive items out of view even when blur is enabled.
+Desktop packages include the [MediaPipe segmentation model](https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter) under the [Apache 2.0 license](model/LICENSE.txt). Blur and background replacement work offline. Source runs download the model once to `~/.veylumacam/` if no bundled copy is present. VeylumaCam verifies the model checksum before use. VeylumaCam processes frames locally. Hair, fast movement and people at the edge of the frame can cause gaps in the mask. Keep sensitive items out of view even when blur is enabled.
 
 Frame rate depends on your camera and CPU. Try 360p if the preview stutters. Select your microphone separately in the receiving app.
 
