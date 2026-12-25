@@ -2,9 +2,9 @@
 
 **VeylumaCam was created with ChatGPT Astra.**
 
-![Vey, Luma and Cam represented by a veil, a brightness dial and a camera](docs/name.svg)
-
-**Vey** echoes *veil*, a nod to hiding your background. **Luma** is the brightness component of a video signal. **Cam** is short for *camera*.
+- 🌫️ **Vey** comes from *veil*. Blur your background or replace it with an image, GIF or video.
+- ☀️ **Luma** means video brightness. Fine-tune the light, contrast and framing.
+- 📷 **Cam** is short for *camera*. Choose your webcam and send the edited feed to another app.
 
 ## What it does
 
@@ -13,12 +13,6 @@ Adjust your webcam feed once and use it in a video call, a stream or a local rec
 **0.2 prototype** · Python and Qt 6 · Targets Windows, macOS and Linux
 
 ![VeylumaCam running on Linux with the built-in test pattern, framing controls and background options](docs/studio.png)
-
-The controls follow the name from left to right.
-
-| Vey · Background | Luma · Image settings | Cam · Input and output |
-| --- | --- | --- |
-| Choose a background, refine the person cutout and adjust blur. | Set brightness, contrast, zoom, framing and mirroring. | Choose a webcam, resolution, frame rate, output and recording bitrate. |
 
 ## How the video reaches your call
 
