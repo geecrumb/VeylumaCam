@@ -49,6 +49,13 @@ jobs:
       - name: Package Linux AppImage and test
         if: runner.os == 'Linux'
         run: bash cpp/linux.sh
+      - name: Test head tracking on two positions and an empty frame
+        if: runner.os == 'Linux'
+        run: |
+          # Public domain NASA test photo distributed by scikit-image. CI only.
+          python3 -m pip download --only-binary=:all: --python-version 311 --platform manylinux2014_x86_64 --no-deps scikit-image==0.24.0 -d /tmp/fixture
+          python3 -c 'from zipfile import ZipFile; import glob; open("astronaut.png","wb").write(ZipFile(glob.glob("/tmp/fixture/*.whl")[0]).read("skimage/data/astronaut.png"))'
+          QT_QPA_PLATFORM=offscreen timeout 60 packages/*.AppImage --appimage-extract-and-run --test-person "$PWD/astronaut.png"
       - name: Package macOS disk image and test
         if: runner.os == 'macOS'
         run: bash cpp/mac.sh
@@ -106,7 +113,7 @@ jobs:
 
   publish:
     needs: [desktop, loopback]
-    if: github.event_name == 'push' && github.event.head_commit.message == 'Publish VeylumaCam 0.3.4 native desktop edition'
+    if: github.event_name == 'push' && github.event.head_commit.message == 'Publish VeylumaCam 0.4.0 native desktop edition'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -125,8 +132,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd packages
-          files=(VeylumaCam-0.3.4-Windows-x64-Setup.exe VeylumaCam-0.3.4-Linux-x86_64.AppImage VeylumaCam-0.3.4-macOS-arm64.dmg)
+          files=(VeylumaCam-0.4.0-Windows-x64-Setup.exe VeylumaCam-0.4.0-Linux-x86_64.AppImage VeylumaCam-0.4.0-macOS-arm64.dmg)
           sha256sum "${files[@]}" > SHA256SUMS.txt
-          gh release create v0.3.4 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "VeylumaCam 0.3.4 · Stable cutouts and Linux camera output" --notes-file ../releases/0.3.4.md "${files[@]}" SHA256SUMS.txt
-          gh release view v0.3.4 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | tee release.json | jq -e '(.isDraft==false) and (.assets|length==4) and all(.assets[]; .size>0)'
-          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=success -f context=native/packages -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v0.3.4"
+          gh release create v0.4.0 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "VeylumaCam 0.4.0 · Follow person and improved background learning" --notes-file ../releases/0.4.0.md "${files[@]}" SHA256SUMS.txt
+          gh release view v0.4.0 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | tee release.json | jq -e '(.isDraft==false) and (.assets|length==4) and all(.assets[]; .size>0)'
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=success -f context=native/packages -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v0.4.0"

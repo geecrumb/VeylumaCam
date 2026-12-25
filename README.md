@@ -43,9 +43,9 @@ VeylumaCam now runs as a native C++ desktop app. Offline background effects and 
 
 | Platform | Package | Setup |
 | --- | --- | --- |
-| Windows x64 | [Setup.exe](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.4/VeylumaCam-0.3.4-Windows-x64-Setup.exe) | Close camera apps and approve the installer. It registers the 64-bit DirectShow camera. |
-| Linux x86-64 | [AppImage](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.4/VeylumaCam-0.3.4-Linux-x86_64.AppImage) | Mark the file executable in Properties, then open it. Use PipeWire with compatible apps. |
-| macOS Apple silicon | [Disk image](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.4/VeylumaCam-0.3.4-macOS-arm64.dmg) | Drag the app into Applications and grant camera access. **Preview and MP4 recording only.** Virtual camera output requires a signed Apple extension. |
+| Windows x64 | [Setup.exe](https://github.com/geecrumb/VeylumaCam/releases/download/v0.4.0/VeylumaCam-0.4.0-Windows-x64-Setup.exe) | Close camera apps and approve the installer. It registers the 64-bit DirectShow camera. |
+| Linux x86-64 | [AppImage](https://github.com/geecrumb/VeylumaCam/releases/download/v0.4.0/VeylumaCam-0.4.0-Linux-x86_64.AppImage) | Mark the file executable in Properties, then open it. Use PipeWire with compatible apps. |
+| macOS Apple silicon | [Disk image](https://github.com/geecrumb/VeylumaCam/releases/download/v0.4.0/VeylumaCam-0.4.0-macOS-arm64.dmg) | Drag the app into Applications and grant camera access. **Preview and MP4 recording only.** Virtual camera output requires a signed Apple extension. |
 
 These packages have no verified publisher signature or Apple notarization. Windows or macOS may warn or block installation. SHA-256 checksums accompany the release.
 
@@ -68,9 +68,21 @@ MP4 recordings are silent. The bitrate control applies to recordings. Calling ap
 
 **No loopback available?** Choose **PipeWire → Virtual camera** and allow camera access in [Discord Web](https://discord.com/app) using a browser with PipeWire camera support. Select **VeylumaCam** as the camera. Browser and desktop support vary. A client that only reads /dev/video devices needs a kernel loopback device. PipeWire alone cannot add one.
 
-The portable AppImage includes the offline model. If FUSE is unavailable, run `./VeylumaCam-0.3.4-Linux-x86_64.AppImage --appimage-extract-and-run` after marking it executable.
+The portable AppImage includes the offline model. If FUSE is unavailable, run `./VeylumaCam-0.4.0-Linux-x86_64.AppImage --appimage-extract-and-run` after marking it executable.
+
+### Paint a correction that follows you
+
+1. Choose Blur or a replacement under **Vey**, then select **Draw on camera**. Red marks what will be removed. The original camera with this overlay is visible only in the editor.
+2. Select **Follow person → Keep** and paint inside the missing part of a shirt. Try **Remove** to trim a moving edge or **Restore AI** to erase a correction. The brush diameter is measured in output pixels.
+3. Switch to **Preview: Output** and move around to check the result. **Fixed area** is a separate layer for stationary objects like a chair. It takes precedence over moving strokes. **Clear strokes** clears the selected layer. Stop or reset clears both.
+
+**How it tracks:** The client estimates position and scale from a visible head. It compares the colors of the painted fabric with the live image and checks the learned room when available. Moving strokes pause if the head disappears or tracking is ambiguous. After a longer interruption use **Reattach** in the drawing view once the intended person is visible again. This is single-person tracking without identity recognition. It can drift when you turn, bend, change clothes or move quickly. If your head moves out of view when you stand, the correction pauses.
+
+**Privacy:** Fixed Keep always reveals that part of the room. Keep confidential objects out of the camera's field of view. Original mode always outputs the original background.
 
 ### Learn Background
+
+Background learning now takes the median of multiple frames, rejects large scene changes and compensates for modest exposure shifts. It can suppress stationary objects and recover missing central torso pixels when they differ clearly from the room and **Cutout %** is below 75. Start at 50. Clothing and furniture of similar colors can still be difficult to separate.
 
 Start your webcam and select **Vey → Learn Background** before joining a call.
 
@@ -82,19 +94,18 @@ Start your webcam and select **Vey → Learn Background** before joining a call.
 
 ### Inspect the cutout
 
-In **Vey**, switch the preview while your camera is running. Both diagnostic views are local. The virtual camera and MP4 recorder use the normal output. Manual edits affect both.
+In **Vey**, switch the preview while your camera is running. All diagnostic views are local. The virtual camera and MP4 recorder use the normal output. Manual edits affect both.
 
 | Preview | What to look for |
 | --- | --- |
 | **Head & body** | Amber shows hair and face, turquoise shows body skin and clothing, violet shows accessories. Dark areas are classified as background. This shows the model's strongest prediction before Cutout is applied. |
+| **Draw on camera** | Draw on the original camera feed. Red marks areas selected for removal. |
 | **Cutout mask** | White keeps the person, black replaces the background and gray blends both. Adjust **Cutout %** here to see which areas change. |
 | **Output** | Check the actual result. Choose Blur or replacement to apply the mask. Original always sends the original background. |
 
 ### Fine-tune the cutout
 
-Increase **Stability %** for still scenes and lower it for fast motion. At zero the previous frame is ignored. **Cutout mask** makes a fixed brush toolbar available. Paint **Keep** to force white, **Remove** to force black or **Restore AI** to remove individual strokes. **Clear strokes** returns the entire frame to automatic detection. Edits apply to Blur and replacement. They are cleared on stop or reset.
-
-**Privacy:** Keep reveals an area of the original camera at fixed output coordinates. It does not follow a person. Check your strokes after moving or changing the framing.
+Increase **Stability %** for still scenes and lower it for fast motion. At zero the previous frame is ignored. Both **Draw on camera** and **Cutout mask** include the brush toolbar.
 
 With Blur or replacement enabled, start at **Cutout 50%**. Move toward 70–85% to suppress uncertain objects such as a chair. Reduce it to recover hair or hands. This affects the whole mask. It cannot reliably remove an object the model confidently identifies as clothing. **Blur strength** only changes how soft the background looks.
 

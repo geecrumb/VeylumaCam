@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include "tracking.h"
 #ifndef PREVIEW_ONLY
 #include <onnxruntime_cxx_api.h>
 #endif
@@ -13,6 +14,7 @@ struct Settings {
     int inspection=0;
     bool mirror=false;
     QImage backdrop,room,paint;
+    BodyPaint moving;
     quint64 sessionId=0;
     int stability=75;
 };
@@ -84,53 +86,91 @@ inline QRgb regionColor(int category) {
 struct RoomCapture {
     static constexpr int delay=5000, end=8000;
     int count=0,last=-1000,first=0;
-    QSize size;
-    std::vector<unsigned> sums;
+    std::vector<QImage> samples;
     void sample(const QImage &frame,int ms){
         if(ms<delay || ms>=end || ms-last<150 || frame.isNull()) return;
         auto reduced=frame.scaledToWidth(320,Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB32);
-        if(!count){
-            size=reduced.size();first=ms;
-            sums.assign(reduced.sizeInBytes(),0);
-        }
-        if(size!=reduced.size()) return;
-        for(size_t i=0;i<sums.size();++i) sums[i]+=reduced.constBits()[i];
-        last=ms;++count;
+        if(!count) first=ms;
+        if(count && reduced.size()!=samples.front().size()) return;
+        last=ms;++count;samples.push_back(reduced);
     }
+    bool enough() const {return count>=8 && last-first>=2000;}
     QImage finish() const {
-        if(count<8 || last-first<2000) return {};
-        QImage room(size,QImage::Format_RGB32);
+        if(!enough()) return {};
+        QImage room(samples.front().size(),QImage::Format_RGB32);
         auto p=room.bits();
-        for(size_t i=0;i<sums.size();++i) p[i]=uchar((sums[i]+count/2)/count);
+        // Median rejects brief motion. Reject a changing scene rather than
+        // making a reference from a person walking through the picture.
+        int changing=0;
+        std::vector<uchar> values(count);
+        for(qsizetype i=0;i<room.sizeInBytes();i+=4){
+            int variation=0;
+            for(int c=0;c<3;c++){
+                for(int j=0;j<count;++j) values[j]=samples[j].constBits()[i+c];
+                std::sort(values.begin(),values.end());
+                p[i+c]=values[count/2];
+                variation+=values[count*3/4]-values[count/4];
+            }
+            p[i+3]=255;
+            if(variation>60) ++changing;
+        }
+        if(changing>room.width()*room.height()/16) return {};
         return room;
     }
 };
 
-// Compare unedited camera pixels. Only revise uncertain predictions.
-inline void refineRoom(QImage &alpha,const QImage &source,const Settings &s){
-    if(s.room.isNull()) return;
+// Compare the raw frames in camera coordinates. Estimate a bounded per-channel
+// exposure shift from the margins before transforming the difference map.
+inline QImage refineRoom(QImage &alpha,const QImage &source,const Settings &s,Pose pose={}){
+    if(s.room.isNull()) return {};
     auto now=source.scaledToWidth(320,Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB32);
-    if(now.size()!=s.room.size()) return;
-    auto diff=QImage(now.size(),QImage::Format_RGB32);
+    if(now.size()!=s.room.size()) return {};
+    int hist[3][51]={},offset[3]={},samples=0;
+    for(int y=0;y<now.height();y+=3){
+        auto a=now.constScanLine(y),b=s.room.constScanLine(y);
+        for(int x=0;x<now.width();x+=3){
+            if(x>now.width()/8 && x<now.width()*7/8 && y>now.height()/10) continue;
+            for(int c=0;c<3;c++) ++hist[c][std::clamp(a[4*x+c]-b[4*x+c]+25,0,50)];
+            samples++;
+        }
+    }
+    for(int c=0;c<3;c++){
+        int n=0;
+        for(int k=0;k<51;k++) if((n+=hist[c][k])>samples/2){offset[c]=k-25;break;}
+    }
+    QImage diff(now.size(),QImage::Format_RGB32);
     for(int y=0;y<now.height();++y){
         auto a=now.constScanLine(y),b=s.room.constScanLine(y);
         auto dst=reinterpret_cast<QRgb*>(diff.scanLine(y));
         for(int x=0;x<now.width();++x,a+=4,b+=4){
-            int d=(std::abs(a[0]-b[0])+std::abs(a[1]-b[1])+std::abs(a[2]-b[2]))/3;
+            int d=0;
+            for(int c=0;c<3;++c) d+=std::abs(a[c]-b[c]-offset[c]);
+            d=std::min(d/3,255);
             dst[x]=qRgb(d,d,d);
         }
     }
-    diff=fit(diff,s.size.scaled(320,320,Qt::KeepAspectRatio),s.zoom,s.x,s.y).scaled(alpha.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
+    diff=fit(diff,s.size.scaled(320,320,Qt::KeepAspectRatio),s.zoom,s.x,s.y)
+            .scaled(alpha.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
+            .convertToFormat(QImage::Format_Grayscale8);
     if(s.mirror) diff=diff.mirrored(true,false);
     for(int y=0;y<alpha.height();++y){
         auto p=alpha.scanLine(y);
         auto d=diff.constScanLine(y);
         for(int x=0;x<alpha.width();++x){
-            int strength=std::clamp(int(d[4*x])-21,-12,12);
             int v=p[x];
-            p[x]=uchar(v+strength*v*(255-v)/(12*255));
+            if(pose.valid()){
+                auto pos=pose.local({x*double(s.size.width())/alpha.width(),y*double(s.size.height())/alpha.height()});
+                if(pos.y()>0 && pos.y()<3.2 && std::abs(pos.x())<.78 &&
+                   d[x]>36 && s.cut<75) v=std::max(v,174);
+            }
+            // A strong match to the empty room can correct even a solid
+            // false positive. Changes far from a person are never enough alone.
+            if(d[x]<12) v=v*(d[x]+1)/15;
+            else if(d[x]>=25) v+=v*(255-v)/255;
+            p[x]=uchar(v);
         }
     }
+    return diff;
 }
 
 // Hold a separate history of scores and binary decisions. Never feed an
@@ -202,6 +242,10 @@ inline void applyPaint(QImage &alpha,const QImage &paint){
 
 class Effects {
     Matte matte;
+    PersonTracker tracker;
+    quint64 session=0;
+    bool flipped=false;
+    Pose pose;
 #ifndef PREVIEW_ONLY
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING,"VeylumaCam"};
     std::unique_ptr<Ort::Session> session;
@@ -209,6 +253,8 @@ class Effects {
     QImage mask(const QImage &src,int cut,QImage &regions,const Settings &roomSettings,const QImage &raw) {
         auto small=src.scaled(256,256,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB888);
         QImage alpha(256,256,QImage::Format_Grayscale8);
+        QImage head(alpha.size(),QImage::Format_Grayscale8);
+        head.fill(0);auto labels=head.bits();
 #ifdef PREVIEW_ONLY
         Q_UNUSED(src)
         Q_UNUSED(cut)
@@ -239,29 +285,40 @@ class Effects {
         for(int i=0;i<256*256;i++,p+=6) {
             float peak=*std::max_element(p,p+6), sum=0, prob[6];
             for(int j=0;j<6;j++) sum+=(prob[j]=std::exp(p[j]-peak));
-            if(!regions.isNull())
-                regions.setPixel(i%256,i/256,regionColor(int(std::max_element(p,p+6)-p)));
+            int category=int(std::max_element(p,p+6)-p);
+            if((category==1 || category==3) && prob[category]>.48f*sum)
+                labels[i]=category==3?2:1;
+            if(!regions.isNull()) regions.setPixel(i%256,i/256,regionColor(category));
             a[i]=personAlpha(prob,sum,t);
         }
 #endif
-        refineRoom(alpha,raw,roomSettings);
+        pose=tracker.locate(head,src.size());
+        auto delta=refineRoom(alpha,raw,roomSettings,pose);
         matte.process(alpha,small,roomSettings);
-        return alpha.scaled(src.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
+        auto full=alpha.scaled(src.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
                     .convertToFormat(QImage::Format_Grayscale8);
+        roomSettings.moving.apply(full,pose,src,delta);
+        return full;
     }
 
 public:
-    QImage apply(QImage src,const Settings &s,QImage &inspection) {
+    Pose currentPose() const {return pose;}
+    QImage apply(QImage src,const Settings &s,QImage &inspection,QImage *drawing=nullptr) {
+        if(session!=s.sessionId || s.mirror!=flipped){
+            tracker.reset();session=s.sessionId;flipped=s.mirror;
+        }
+        pose={};
         QImage im=fit(src,s.size,s.zoom,s.x,s.y);
         if(im.isNull()) return {};
         if(s.mirror) im=im.mirrored(true,false);
         inspection={};
         QImage regions,alpha;
-        if(!s.mode && !s.inspection) matte.reset();
+        if(!s.mode && !s.inspection){matte.reset();tracker.reset();}
         else {
             if(s.inspection==2) regions=QImage(256,256,QImage::Format_RGB32);
             alpha=mask(im,s.cut,regions,s,src);
             applyPaint(alpha,s.paint);
+            if(drawing && (s.inspection==1 || s.inspection==3)) *drawing=im;
         }
         if(s.light || s.contrast!=100) {
             uchar lut[256];
@@ -273,6 +330,18 @@ public:
             }
         }
         if(s.inspection==1) inspection=alpha;
+        if(s.inspection==3){
+            inspection=im.copy();
+            for(int y=0;y<im.height();++y){
+                auto row=inspection.scanLine(y);
+                auto a=alpha.constScanLine(y);
+                for(int x=0;x<im.width();++x,row+=4){
+                    int opacity=(255-a[x])*3/5;
+                    const int tint[3]={114,47,210};
+                    for(int c=0;c<3;c++) row[c]=uchar((row[c]*(255-opacity)+tint[c]*opacity)/255);
+                }
+            }
+        }
         if(s.inspection==2){
             inspection=im.copy();
             QPainter paint(&inspection);

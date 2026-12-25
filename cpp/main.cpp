@@ -18,7 +18,7 @@ static QImage pattern(QSize s) {
     return im;
 }
 
-struct RenderedFrame { QImage output,inspection; int view=0; };
+struct RenderedFrame { QImage output,inspection,raw; Pose pose; int view=0; };
 
 class Studio : public QWidget {
     Effects engine;
@@ -35,7 +35,24 @@ class Studio : public QWidget {
     QTimer tick;
     QElapsedTimer clock;
     QPushButton *setup=nullptr,*clearPaint=new QPushButton("Clear strokes");
-    QComboBox *brush=new QComboBox;
+    QComboBox *brush=new QComboBox,*layer=new QComboBox;
+    QLabel *trackingState=new QLabel;
+    QPushButton *reattach=new QPushButton("Reattach");
+    Pose pose;
+    QPointF lastLocal;
+    QImage drawing;
+    bool follows() const {return layer->currentIndex()==0;}
+    void updateTools(){
+        bool linked=pose.valid() && (settings.moving.empty() || settings.moving.track==pose.track);
+        bool draw=running && !drawing.isNull() && (!follows() || linked);
+        brush->setEnabled(draw);
+        clearPaint->setEnabled(follows()?!settings.moving.empty():!settings.paint.isNull());
+        reattach->setVisible(follows() && !settings.moving.empty() && !linked);
+        reattach->setEnabled(pose.valid());
+        trackingState->setText(!follows() ? "Fixed Keep exposes the room when you move." :
+            !pose.valid() ? "Paused · Show one face" : !linked ? "Paused · Check the person" : "Tracking · One person");
+        if(!draw) stroke={-1,-1};
+    }
     QSpinBox *diameter=new QSpinBox;
     QPoint stroke{-1,-1};
     QImage latest,last,diagnostic;
@@ -118,7 +135,7 @@ class Studio : public QWidget {
             countdown->setText(QString("Stay out of view · Learning %1").arg((RoomCapture::end-ms+999)/1000));
         else {
             auto room=roomCapture.finish();
-            if(room.isNull()){finishLearning("Too few frames · Try again");return;}
+            if(room.isNull()){finishLearning(roomCapture.enough()?"Scene moved · Try again":"Too few frames · Try again");return;}
             settings.room=room;
             finishLearning("Ready · Step back in");
         }
@@ -132,8 +149,7 @@ class Studio : public QWidget {
         go->setText(running?"Stop":"Start");
         live->setEnabled(running);
         if(setup) setup->setEnabled(!live->isChecked());
-        brush->setEnabled(running);
-        clearPaint->setEnabled(!settings.paint.isNull());
+        updateTools();
         record->setEnabled(running);
         backend->setEnabled(!live->isChecked());
         kbps->setEnabled(recorder.recorderState()==QMediaRecorder::StoppedState);
@@ -208,7 +224,7 @@ class Studio : public QWidget {
 #endif
     void setMode(int n) {
         settings.mode=n;
-        cut->setEnabled(n || settings.inspection==1);
+        cut->setEnabled(n || (settings.inspection==1 || settings.inspection==3));
         blur->setEnabled(n==1 || (n==2 && settings.backdrop.isNull()));
         if(n!=2) {player.pause();gif.setPaused(true);}
         else {
@@ -239,7 +255,7 @@ class Studio : public QWidget {
         mode->setCurrentIndex(2);setMode(2);
     }
     void stop(){
-        settings.paint={};brush->setCurrentIndex(0);
+        settings.paint={};settings.moving={};pose={};drawing={};brush->setCurrentIndex(0);
         settings.room={};finishLearning();
         running=false;++generation;tick.stop();
         if(camera){camera->stop();capture.setCamera(nullptr);camera.reset();}
@@ -288,7 +304,7 @@ class Studio : public QWidget {
         });
     }
     bool eventFilter(QObject *watched,QEvent *event) override {
-        if(watched!=preview || !brush->currentIndex() || !running || last.isNull())
+        if(watched!=preview || !brush->isEnabled() || !brush->currentIndex() || !running || last.isNull())
             return QWidget::eventFilter(watched,event);
         if(event->type()==QEvent::MouseButtonRelease){stroke={-1,-1};return true;}
         if(event->type()!=QEvent::MouseButtonPress && event->type()!=QEvent::MouseMove)
@@ -302,6 +318,16 @@ class Studio : public QWidget {
         if(!frame.contains(pos)){stroke={-1,-1};return true;}
         pos-=frame.topLeft();
         QPoint p(pos.x()*last.width()/frame.width(),pos.y()*last.height()/frame.height());
+        if(follows()){
+            auto local=pose.local(p);
+            if(std::abs(local.x())>2 || local.y()<-1 || local.y()>5){
+                stroke={-1,-1};return true;
+            }
+            settings.moving.draw(pose,drawing,stroke.x()<0?local:lastLocal,local,
+                                 diameter->value(),brush->currentData().toInt());
+            stroke=p;lastLocal=local;updateTools();
+            return true;
+        }
         if(settings.paint.isNull()){
             settings.paint=QImage(last.size(),QImage::Format_Grayscale8);
             settings.paint.fill(128);
@@ -322,6 +348,9 @@ class Studio : public QWidget {
         if(!running||submitted!=generation) return;
         auto frame=pending.result();
         last=frame.output;
+        pose=frame.pose;
+        drawing=frame.view==settings.inspection?frame.raw:QImage();
+        updateTools();
         diagnostic=frame.view==settings.inspection?frame.inspection:QImage();
         if(last.isNull()){stop();error("Frame processing failed. Check the installed model and media.");return;}
         display();
@@ -405,15 +434,15 @@ public:
         auto cam=panel("Cam","Camera & output","#8ebffd");
         mode->addItems({"Original","Blur","Image, GIF or video"});vey->addWidget(mode);
         auto inspect=new QComboBox;
-        inspect->addItems({"Preview: Output","Preview: Cutout mask","Preview: Head & body"});
+        inspect->addItems({"Preview: Output","Preview: Cutout mask","Preview: Head & body","Draw on camera"});
         vey->addWidget(inspect);
         legend->setWordWrap(true);legend->hide();vey->addWidget(legend);
         connect(inspect,&QComboBox::currentIndexChanged,this,[this](int index){
             settings.inspection=index;
-            diagnostic={};display();
-            cut->setEnabled(settings.mode || index==1);
+            diagnostic={};drawing={};updateTools();display();
+            cut->setEnabled(settings.mode || index==1 || index==3);
             legend->setVisible(index!=0);
-            legend->setText(index==1 ? "Local only · White stays, black is replaced, gray blends." :
+            legend->setText(index==3 ? "Local camera · Red marks the removed background." : index==1 ? "Local only · White stays, black is replaced, gray blends." :
                 "Local only · <b style='color:#ffb64c'>Head</b> · <b style='color:#37e1c7'>Body + clothes</b> · <b style='color:#c587ff'>Accessories</b>");
         });
         auto tools=new QWidget;
@@ -421,20 +450,28 @@ public:
         brush->addItem("View only",128);brush->addItem("Keep",255);
         brush->addItem("Remove",0);brush->addItem("Restore AI",128);
         diameter->setRange(4,240);diameter->setValue(48);diameter->setSuffix(" px");
-        bar->addWidget(new QLabel("Fixed mask"));bar->addWidget(brush);bar->addWidget(diameter);
+        layer->addItems({"Follow person","Fixed area"});
+        bar->addWidget(layer);bar->addWidget(brush);bar->addWidget(diameter);
         bar->addWidget(clearPaint);bar->addStretch();
-        bar->addWidget(new QLabel("Keep always reveals the area, even when you move."));
+        bar->addWidget(reattach);bar->addWidget(trackingState);
+        connect(layer,&QComboBox::currentIndexChanged,this,[this]{
+            brush->setCurrentIndex(0);stroke={-1,-1};updateTools();
+        });
+        connect(reattach,&QPushButton::clicked,this,[this]{
+            if(pose.valid()){settings.moving.track=pose.track;stroke={-1,-1};updateTools();}
+        });
         root->insertWidget(2,tools);tools->hide();
         preview->installEventFilter(this);
         connect(inspect,&QComboBox::currentIndexChanged,this,[this,tools](int index){
-            tools->setVisible(index==1);
+            tools->setVisible(index==1 || index==3);
             if(index!=1) brush->setCurrentIndex(0);
         });
         connect(brush,&QComboBox::currentIndexChanged,this,[this](int n){
             stroke={-1,-1};preview->setCursor(n?Qt::CrossCursor:Qt::ArrowCursor);
         });
         connect(clearPaint,&QPushButton::clicked,this,[this]{
-            settings.paint={};clearPaint->setEnabled(false);stroke={-1,-1};
+            if(follows()) settings.moving={};else settings.paint={};
+            stroke={-1,-1};updateTools();
         });
         auto stability=slider(vey,"Stability %",settings.stability,0,100);
         stability->setToolTip("Smooth changing edges. Lower for faster response.");
@@ -499,7 +536,7 @@ public:
         connect(mirror,&QCheckBox::toggled,this,[this](bool on){settings.mirror=on;});
         connect(reset,&QPushButton::clicked,this,[this]{
             for(auto pair:defaults)pair.first->setValue(pair.second);
-            clearPaint->click();brush->setCurrentIndex(0);
+            settings.paint={};settings.moving={};updateTools();brush->setCurrentIndex(0);
             mirror->setChecked(false);mode->setCurrentIndex(0);
         });
         connect(choose,&QPushButton::clicked,this,[this]{
@@ -544,7 +581,8 @@ public:
                 try{
                     RenderedFrame result;
                     result.view=config.inspection;
-                    result.output=engine.apply(frame,config,result.inspection);
+                    result.output=engine.apply(frame,config,result.inspection,&result.raw);
+                    result.pose=engine.currentPose();
                     return result;
                 }
                 catch(const std::exception &e){qWarning()<<e.what();return RenderedFrame{};}
@@ -603,6 +641,60 @@ public:
         if(alpha.constBits()[0]!=255 || alpha.constBits()[1] || alpha.constBits()[2]!=128){
             QCoreApplication::exit(20);return;
         }
+        // Simulate a seated person, lateral movement, standing up, an
+        // empty scene, two people and a new subject entering later.
+        PersonTracker tracker;
+        auto headAt=[](int x,int y,bool two=false){
+            QImage head(256,256,QImage::Format_Grayscale8);head.fill(0);
+            for(int j=y;j<y+32;++j){
+                memset(head.scanLine(j)+x,2,28);
+                if(two) memset(head.scanLine(j)+195,2,28);
+            }
+            return head;
+        };
+        auto seated=tracker.locate(headAt(64,100),{256,256});
+        QImage garment(256,256,QImage::Format_RGB32);garment.fill(QColor(21,27,42));
+        BodyPaint strokes;
+        if(!seated.valid()){QCoreApplication::exit(30);return;}
+        strokes.draw(seated,garment,{0,1},{0,1},14,255);
+        auto standing=tracker.locate(headAt(78,78),garment.size());
+        QImage mask(256,256,QImage::Format_Grayscale8);mask.fill(0);
+        strokes.apply(mask,standing,garment,{});
+        if(mask.constScanLine(138)[92]!=255 || mask.constScanLine(160)[78]){
+            QCoreApplication::exit(31);return;
+        }
+        mask.fill(0);
+        QImage empty=mask;
+        strokes.apply(mask,standing,garment,empty);
+        if(mask!=empty){QCoreApplication::exit(32);return;}
+        auto ambiguous=tracker.locate(headAt(78,78,true),garment.size());
+        if(ambiguous.valid()){QCoreApplication::exit(33);return;}
+        for(int i=0;i<6;i++) {
+            auto gone=tracker.locate(empty,garment.size());
+            strokes.apply(mask,gone,garment,{});
+            if(gone.valid() || mask!=empty){QCoreApplication::exit(34);return;}
+        }
+        auto next=tracker.locate(headAt(78,78),garment.size());
+        strokes.apply(mask,next,garment,{});
+        if(!next.valid() || next.track==seated.track || mask!=empty){QCoreApplication::exit(35);return;}
+        RoomCapture shaky;
+        for(int ms=5000;ms<8000;ms+=200){
+            garment.fill(ms%400?Qt::white:Qt::black);shaky.sample(garment,ms);
+        }
+        if(!shaky.finish().isNull()){QCoreApplication::exit(36);return;}
+        Settings learned;
+        learned.size={320,180};
+        learned.room=QImage(320,180,QImage::Format_RGB32);
+        learned.room.fill(QColor(125,125,125));
+        QImage scene=learned.room;
+        scene.fill(QColor(139,139,139));
+        { QPainter draw(&scene); draw.fillRect(135,100,50,80,QColor(35,35,35)); }
+        QImage testMask(320,180,QImage::Format_Grayscale8);testMask.fill(0);
+        testMask.scanLine(30)[42]=255;
+        refineRoom(testMask,scene,learned,{{160,90},50,1});
+        if(testMask.constScanLine(130)[160]<150 || testMask.constScanLine(30)[42]>40){
+            QCoreApplication::exit(37);return;
+        }
         RoomCapture capture;
         QImage room(320,180,QImage::Format_RGB32);room.fill(Qt::black);
         capture.sample(room,4999);
@@ -645,6 +737,32 @@ int main(int argc,char **argv){
     QApplication app(argc,argv);
     app.setApplicationName("VeylumaCam");app.setApplicationVersion(QStringLiteral(VEYLUMACAM_VERSION));
     auto args=app.arguments();
+    if(args.contains("--test-person")){
+        QImage photo(args.last());
+        if(photo.isNull()) return 40;
+        Effects effects;
+        Settings s;s.size={896,504};s.inspection=3;
+        QImage scene(s.size,QImage::Format_RGB32),inspection;
+        auto move=[&](int x,int y){
+            scene.fill(QColor(132,137,141));
+            QPainter p(&scene);
+            p.drawImage(x,y,photo);p.end();
+            effects.apply(scene,s,inspection);
+            auto result=effects.currentPose();
+            qInfo()<<"Photo test: chin, width, track"<<result.chin<<result.width<<result.track;
+            return result;
+        };
+        auto first=move(170,38);
+        if(!first.valid()) return 41;
+        auto second=move(205,4);
+        if(second.track!=first.track || second.chin.x()<first.chin.x()+12 ||
+           second.chin.y()>first.chin.y()-12) return 42;
+        scene.fill(Qt::gray);
+        effects.apply(scene,s,inspection);
+        if(effects.currentPose().valid()) return 43;
+        qInfo()<<"Person position, upward movement and departure passed";
+        return 0;
+    }
     if(args.contains("--test-camera")){
         Output o;
         QString selected;
