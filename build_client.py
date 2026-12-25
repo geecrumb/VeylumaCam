@@ -22,7 +22,7 @@ def smoke(*cmd):
 def main():
     run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed",
         "--onedir", "--name", "VeylumaCam", "--collect-all", "mediapipe",
-        "--collect-all", "imageio_ffmpeg", "--collect-all", "pyvirtualcam",
+        "--collect-all", "imageio_ffmpeg",
         "--hidden-import", "PIL.ImageQt", "--exclude-module", "PyQt6",
         "--exclude-module", "PyQt5", "--osx-bundle-identifier", "com.geecrumb.veylumacam",
         "app.py")
@@ -30,6 +30,8 @@ def main():
     output.mkdir(exist_ok=True)
     folder = Path("dist/VeylumaCam")
     if sys.platform == "win32":
+        shutil.copy2("win-build/Release/VeylumaCamera.dll", folder)
+        shutil.copy2("native/CameraSetup.ps1", folder)
         smoke(folder / "VeylumaCam.exe")
         shutil.make_archive(str(output / "VeylumaCam-Windows-x64"), "zip", "dist", folder.name)
     elif sys.platform == "darwin":
@@ -41,6 +43,7 @@ def main():
         smoke(bundle / "Contents/MacOS/VeylumaCam")
         run("ditto", "-c", "-k", "--keepParent", bundle, output / "VeylumaCam-macOS-arm64.zip")
     else:
+        shutil.copy2("veylumacam-pw",folder)
         folder.joinpath("AppRun").symlink_to("VeylumaCam")
         folder.joinpath("veyluma.desktop").write_text(
             "[Desktop Entry]\nType=Application\nName=VeylumaCam\n"

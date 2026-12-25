@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - '**.py'
+      - 'native/**'
       - 'requirements.txt'
       - '.github/workflows/desktop.yml'
 
@@ -31,9 +32,15 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libpulse0 libopengl0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0
+          sudo apt-get install -y libva-drm2 libva2 libpipewire-0.3-dev pipewire-bin pipewire libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libpulse0 libopengl0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0
           curl -fL --retry 3 https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o appimagetool
           chmod +x appimagetool
+          gcc -Wall -O2 native/linux.c -o veylumacam-pw $(pkg-config --cflags --libs libpipewire-0.3)
+      - name: Compile the 64-bit DirectShow camera
+        if: runner.os == 'Windows'
+        run: |
+          cmake -S native -B win-build -A x64
+          cmake --build win-build --config Release --parallel 4
       - name: Install dependencies
         run: python -m pip install -r requirements.txt "pyinstaller>=6.15,<7"
       - name: Test frame processing and media

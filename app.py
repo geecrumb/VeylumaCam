@@ -59,9 +59,9 @@ class Engine(QThread):
                     image = composite(image,people.mask(image),blur,media if mode == 2 else None)
                 if live:
                     if not camera:
-                        import pyvirtualcam
-                        camera = pyvirtualcam.Camera(width=self.size[0],height=self.size[1],fps=self.fps)
-                    camera.send(np.asarray(image))
+                        from camera import open_camera
+                        camera = open_camera(self.size,self.fps)
+                    camera.send(image)
                 elif camera:
                     camera.close()
                     camera = None
@@ -139,7 +139,7 @@ class Studio(QWidget):
         self.status = QLabel('Ready')
         self.status.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
         row(left,label('VeylumaCam','title'),self.status)
-        self.devices = QMediaDevices.videoInputs()
+        self.devices = [d for d in QMediaDevices.videoInputs() if 'veylumacam' not in d.description().lower()]
         self.source = combo([d.description() for d in self.devices]+['Test pattern'])
         self.res = combo(['1280 × 720','1920 × 1080','640 × 360'])
         self.rate = combo(['30 FPS','25 FPS','15 FPS'])
@@ -355,7 +355,7 @@ if __name__ == '__main__':
     if '--smoke-test' in sys.argv:
         import os
         import mediapipe
-        import pyvirtualcam
+        from camera import open_camera
         from studio import ffmpeg
         import subprocess
         subprocess.run([ffmpeg(), '-version'], check=True, stdout=subprocess.DEVNULL)
