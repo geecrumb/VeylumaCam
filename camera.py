@@ -1,4 +1,4 @@
-"""Private, local camera transports. No OBS or external virtual camera driver."""
+"""Private, local camera transports. Optional Linux V4L2 transport."""
 import ctypes
 import mmap
 import os
@@ -103,10 +103,13 @@ class PipeWireCamera:
             pass
 
 
-def open_camera(size,fps):
+def open_camera(size,fps,backend="auto"):
     if sys.platform == 'win32':
         return WindowsCamera()
     if sys.platform == 'linux':
+        from v4l2_output import device_path, LoopbackCamera
+        if backend == 'v4l2' or (backend == 'auto' and device_path()):
+            return LoopbackCamera(size,fps)
         return PipeWireCamera(size,fps)
     if sys.platform == 'darwin':
         return MacCamera()

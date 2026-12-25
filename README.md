@@ -1,3 +1,5 @@
+<img align="right" src="docs/logo.png" width="116" alt="VeylumaCam logo">
+
 # VeylumaCam
 
 **VeylumaCam was created with ChatGPT Astra.**
@@ -10,7 +12,7 @@
 
 Adjust your webcam feed once and use it in a video call, a stream or a local recording. Check the framing and background in the preview before switching on the virtual camera.
 
-**0.1 prototype** · Python and Qt 6 · Targets Windows, macOS and Linux
+**0.2 prototype** · Python and Qt 6 · Targets Windows, macOS and Linux
 
 ![VeylumaCam running on Linux with the built-in test pattern, framing controls and background options](docs/studio.png)
 
@@ -64,7 +66,7 @@ VeylumaCam uses its own camera components. OBS is not required. Camera output is
 | Platform | Camera setup |
 | --- | --- |
 | Windows x64 | The package includes a DirectShow filter. From the extracted folder, run `./CameraSetup.ps1 Install` in an elevated 64-bit PowerShell session. Close camera apps before installation or removal. Use `./CameraSetup.ps1 Remove` to unregister it. Supports 64-bit DirectShow clients at 720p and 30 fps. |
-| Linux x86-64 | Use a running PipeWire session. The bundled helper publishes a video source while output is enabled. V4L2-only clients cannot see it. For a source checkout, install the PipeWire development headers and run `gcc -O2 native/linux.c -o veylumacam-pw $(pkg-config --cflags --libs libpipewire-0.3)`. |
+| Linux x86-64 | Use a running PipeWire session. The bundled helper publishes a video source while output is enabled. For Discord and V4L2 clients, see the setup below. For a source checkout, install the PipeWire development headers and run `gcc -O2 native/linux.c -o veylumacam-pw $(pkg-config --cflags --libs libpipewire-0.3)`. |
 | macOS Apple silicon | Preview and recording only in the unsigned test distribution. Virtual output requires a [signed camera extension](docs/macOS.md). |
 
 1. Select the physical webcam or **Test pattern** and click **Start**.
@@ -73,6 +75,27 @@ VeylumaCam uses its own camera components. OBS is not required. Camera output is
 4. To save a copy, set the bitrate, click **Record MP4** and choose a new filename. Click **Stop recording** to finalize the file.
 
 For a Windows source build, install CMake and Visual Studio with Desktop development with C++. Run `cmake -S native -B win-build -A x64` and `cmake --build win-build --config Release`. Copy `native/CameraSetup.ps1` next to the DLL in `win-build/Release` before running the installation step above.
+
+## Discord on Linux
+
+**Automatic** prefers a dedicated V4L2 device named **VeylumaCam** and otherwise uses PipeWire. **Discord · V4L2** requires that device and reports a setup error if it is missing. **PipeWire** keeps the original output available.
+
+For the standard CachyOS kernel, install the matching headers and loopback module. If you use a different kernel, choose its headers instead. Check the kernel with `uname -r`. After a kernel upgrade, reboot before loading the module.
+
+```sh
+sudo pacman -S --needed linux-cachyos-headers v4l2loopback-dkms
+sudo modprobe v4l2loopback exclusive_caps=1 card_label=VeylumaCam
+```
+
+These module options apply on first load. If the module is already in use, avoid unloading it during calls. For persistent setup, add `options v4l2loopback exclusive_caps=1 card_label=VeylumaCam` to your modprobe configuration and load the module on boot. See the [Arch guide](https://wiki.archlinux.org/title/V4l2loopback) for other kernels and existing devices.
+
+1. Quit Discord completely, including its tray process.
+2. Select your real camera in VeylumaCam and click **Start**. Choose **Discord · V4L2**, then enable **Virtual camera**.
+3. Check that the status shows a path such as `/dev/video2`. Open Discord and choose **VeylumaCam** under **Voice & Video**. With exclusive capabilities the device becomes a capture source only after the producer starts.
+
+### Fine-tune the cutout
+
+With Blur or replacement enabled, start at **Cutout 50%**. Move toward 70–85% to suppress uncertain objects such as a chair. Reduce it to recover hair or hands. This affects the whole mask. It cannot reliably remove an object the model confidently identifies as clothing. **Blur strength** only changes how soft the background looks.
 
 ## Test builds
 

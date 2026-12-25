@@ -30,7 +30,7 @@ def main():
         run("bash", "native/mac/build.sh")
         flags = ["--codesign-identity", os.environ["APPLE_SIGN_IDENTITY"]]
     run(sys.executable, "-m", "PyInstaller", *flags, "--noconfirm", "--windowed",
-        "--add-data", "model:model", "--onedir", "--name", "VeylumaCam", "--collect-all", "mediapipe",
+        "--add-data", "model:model", "--add-data", "docs/logo.png:.", "--icon", "docs/logo.png", "--onedir", "--name", "VeylumaCam", "--collect-all", "mediapipe",
         "--collect-all", "imageio_ffmpeg",
         "--hidden-import", "PIL.ImageQt", "--exclude-module", "PyQt6",
         "--exclude-module", "PyQt5", "--osx-bundle-identifier", "com.geecrumb.veylumacam",
@@ -70,11 +70,7 @@ def main():
         folder.joinpath("veyluma.desktop").write_text(
             "[Desktop Entry]\nType=Application\nName=VeylumaCam\n"
             "Exec=VeylumaCam\nIcon=veyluma\nCategories=AudioVideo;Video;\n")
-        folder.joinpath("veyluma.svg").write_text(
-            '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">'
-            '<rect width="128" height="128" rx="26" fill="#101622"/>'
-            '<circle cx="64" cy="64" r="40" fill="none" stroke="#79e6c6" stroke-width="10"/>'
-            '<circle cx="64" cy="64" r="18" fill="#79e6c6"/></svg>')
+        shutil.copy2("docs/logo.png",folder/"veyluma.png")
         target = output / "VeylumaCam-Linux-x86_64.AppImage"
         run("./appimagetool", "--appimage-extract-and-run", folder, target,
             env=dict(os.environ, ARCH="x86_64"))

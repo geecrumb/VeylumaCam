@@ -7,7 +7,7 @@ from collections import deque
 import numpy as np
 from PIL import Image
 from PySide6.QtCore import Qt, QThread, Signal, QTimer, QCameraPermission
-from PySide6.QtGui import QPixmap, QImage
+from PySide6.QtGui import QPixmap, QImage, QIcon
 from PySide6.QtMultimedia import QCamera, QMediaDevices, QMediaCaptureSession, QVideoSink
 from PySide6.QtWidgets import (QApplication,QWidget,QLabel,QPushButton,QSlider,QComboBox,
     QVBoxLayout,QHBoxLayout,QFileDialog,QCheckBox,QSpinBox,QMessageBox,QSizePolicy)
@@ -21,6 +21,7 @@ def qt_image(image):
 class Engine(QThread):
     preview = Signal(QImage)
     failure = Signal(str)
+    output_error = Signal(str)
     state = Signal(str)
 
     def __init__(self, size, fps, options):
@@ -30,6 +31,7 @@ class Engine(QThread):
 
     def run(self):
         people = media = camera = record = None
+        output_failed = False
         due = time.monotonic()
         last = due
         try:
@@ -41,7 +43,7 @@ class Engine(QThread):
                     continue
                 q = self.queue.pop()
                 last = time.monotonic()
-                settings, mode, blur, path, live, dest, kbps = self.options
+                settings, mode, blur, path, live, dest, kbps, strength, backend = self.options
                 rgb = q.convertToFormat(QImage.Format_RGB888)
                 raw = Image.frombytes('RGB', (rgb.width(),rgb.height()), bytes(rgb.constBits()),
                                       'raw','RGB',rgb.bytesPerLine())
@@ -57,15 +59,24 @@ class Engine(QThread):
                         if media:
                             media.close()
                         media = Backdrop(path,self.size)
-                    image = composite(image,people.mask(image),blur,media if mode == 2 else None)
-                if live:
-                    if not camera:
-                        from camera import open_camera
-                        camera = open_camera(self.size,self.fps)
-                    camera.send(image)
-                elif camera:
-                    camera.close()
-                    camera = None
+                    image = composite(image,people.mask(image,strength),blur,media if mode == 2 else None)
+                if not live:
+                    output_failed = False
+                    if camera:
+                        camera.close()
+                        camera = None
+                elif not output_failed:
+                    try:
+                        if not camera:
+                            from camera import open_camera
+                            camera = open_camera(self.size,self.fps,backend)
+                        camera.send(image)
+                    except (OSError,RuntimeError) as error:
+                        if camera:
+                            camera.close()
+                            camera = None
+                        output_failed = True
+                        self.output_error.emit(str(error))
                 if record and (not dest or record.path != dest):
                     old,record = record,None
                     old.close()
@@ -143,7 +154,14 @@ class Studio(QWidget):
             return w
         self.status = QLabel('Ready')
         self.status.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
-        row(left,label('VeylumaCam','title'),self.status)
+        logo = QPixmap(str(Path(__file__).with_name('logo.png')))
+        if logo.isNull():
+            logo = QPixmap(str(Path(__file__).parent/'docs/logo.png'))
+        self.setWindowIcon(QIcon(logo))
+        mark = QLabel()
+        mark.setFixedSize(52,52)
+        mark.setPixmap(logo.scaled(52,52,Qt.KeepAspectRatio,Qt.SmoothTransformation))
+        row(left,mark,label('VeylumaCam','title'),self.status)
         self.devices = [d for d in QMediaDevices.videoInputs() if 'veylumacam' not in d.description().lower()]
         self.source = combo([d.description() for d in self.devices]+['Test pattern'])
         self.res = combo(['1280 × 720','1920 × 1080','640 × 360'])
@@ -157,6 +175,12 @@ class Studio(QWidget):
         self.view.setStyleSheet('background:#080e18;color:#93aac6;border-radius:12px')
         self.view.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored)
         left.addWidget(self.view,1)
+        self.backend = combo(['Automatic','Discord · V4L2','PipeWire'])
+        if sys.platform == 'linux':
+            row(left,label('Camera output'),self.backend)
+            tip = QLabel('For Discord, choose V4L2 and start virtual output before opening Discord.')
+            tip.setStyleSheet('color:#99abc3;font-size:12px')
+            left.addWidget(tip)
         self.live = QPushButton('Virtual camera')
         self.rec = QPushButton('Record MP4')
         for button in (self.live,self.rec):
@@ -189,6 +213,8 @@ class Studio(QWidget):
         right.addWidget(label('03    BACKGROUND'))
         self.mode = combo(['Original','Blur','Image, GIF or video'])
         right.addWidget(self.mode)
+        slider('strength','Cutout %',0,100,50)
+        self.sliders['strength'].setToolTip('Higher removes more background and accessories. Lower restores hair and fine edges.')
         slider('blur','Blur strength',1,60,20)
         self.file = QPushButton('Choose media…')
         right.addWidget(self.file)
@@ -210,6 +236,7 @@ class Studio(QWidget):
         self.file.clicked.connect(self.choose)
         self.mode.currentIndexChanged.connect(self.sync)
         self.mirror.toggled.connect(self.sync)
+        self.backend.currentIndexChanged.connect(self.sync)
         self.live.toggled.connect(self.sync)
         self.rec.clicked.connect(self.record)
         reset.clicked.connect(self.reset)
@@ -218,7 +245,7 @@ class Studio(QWidget):
         self.sync()
 
     def reset(self):
-        for key,val in zip(self.sliders,[0,100,100,50,50,20]):
+        for key,val in zip(self.sliders,[0,100,100,50,50,50,20]):
             self.sliders[key].setValue(val)
         self.mode.setCurrentIndex(0)
         self.mirror.setChecked(False)
@@ -250,13 +277,17 @@ class Studio(QWidget):
     def sync(self):
         values = {k:w.value() for k,w in self.sliders.items()}
         blur = values.pop('blur')
+        strength = values.pop('strength')
+        self.sliders['strength'].setEnabled(self.mode.currentIndex() != 0)
+        self.backend.setEnabled(not self.live.isChecked())
+        backend = ['auto','v4l2','pipewire'][self.backend.currentIndex()]
         values['mirror'] = self.mirror.isChecked()
         mode = self.mode.currentIndex()
         self.sliders['blur'].setEnabled(mode == 1)
         if mode == 2 and not self.path:
             mode = 1
             self.file.setText('Choose media · Blur active')
-        self.options = values,mode,blur,self.path,self.live.isChecked(),self.dest,self.kbps.value()
+        self.options = values,mode,blur,self.path,self.live.isChecked(),self.dest,self.kbps.value(),strength,backend
         if self.worker:
             self.worker.options = self.options
 
@@ -290,6 +321,7 @@ class Studio(QWidget):
         self.worker = Engine(size,fps,self.options)
         self.worker.preview.connect(self.show_frame)
         self.worker.state.connect(self.status.setText)
+        self.worker.output_error.connect(self.output_error)
         self.worker.failure.connect(self.error)
         self.worker.finished.connect(self.finished)
         self.go.setText('Stop')
@@ -332,6 +364,10 @@ class Studio(QWidget):
         self.worker.requestInterruption()
         for w in (self.go,self.live,self.rec):
             w.setEnabled(False)
+
+    def output_error(self,message):
+        self.live.setChecked(False)
+        QMessageBox.warning(self,'Virtual camera',message)
 
     def error(self,message):
         if '--smoke-test' in sys.argv and 'VEYLUMA_CHECK' in os.environ:

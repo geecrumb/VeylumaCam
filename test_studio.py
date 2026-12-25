@@ -73,3 +73,37 @@ class ModelTests(unittest.TestCase):
             with patch.object(studio, 'MODEL_SHA', hashlib.sha256(b'valid').hexdigest()):
                 self.assertEqual(studio.model_bytes(), b'valid')
             network.assert_not_called()
+
+
+class CutoutAndCameraTests(unittest.TestCase):
+    def test_mask_is_monotone(self):
+        import numpy as np
+        from studio import person_alpha
+        bg = np.linspace(0,1,101)
+        # Compare partially classified pixels around the decision boundary.
+        for level in range(100):
+            self.assertTrue(np.all(person_alpha(bg,level) >= person_alpha(bg,level+1)))
+        self.assertEqual(list(person_alpha(bg[[0,100]],50)),[255,0])
+
+    @unittest.skipUnless(__import__('sys').platform == 'linux','Linux only')
+    def test_yuyv_and_loopback(self):
+        from unittest.mock import patch
+        import v4l2_output as v
+        img = Image.new("RGB",(2,1),"black")
+        img.putpixel((1,0),(255,255,255))
+        self.assertEqual(v.yuyv(img),bytes([16,128,235,128]))
+        def fake_ioctl(fd,code,buf):
+            if code == v.QUERYCAP:
+                buf[:13] = b'v4l2 loopback'
+                buf[84] = 2
+            if code == v.SET_FORMAT:
+                self.assertEqual(buf[16:20],b'YUYV')
+        with patch.object(v,'device_path',return_value='/dev/video42'), \
+             patch.object(v.fcntl,'ioctl',side_effect=fake_ioctl), \
+             patch.object(v.os,'open',return_value=19), patch.object(v.os,'close') as close, \
+             patch.object(v.os,'write',return_value=4) as write:
+            cam = v.LoopbackCamera(img.size,30)
+            cam.send(img)
+            write.assert_called_once_with(19,bytes([16,128,235,128]))
+            cam.close()
+            close.assert_called_once_with(19)

@@ -10,13 +10,17 @@ from camera import open_camera
 from studio import ffmpeg
 
 
-def check():
-    cam = open_camera((1280,720),30)
+def check(loopback=False):
+    cam = open_camera((1280,720),30,"v4l2" if loopback else "auto")
     try:
         picture = Image.new("RGB",(1280,720),(227,51,19))
         cam.send(picture)
-        if sys.platform == "win32":
-            proc = subprocess.Popen([ffmpeg(),"-v","error","-f","dshow","-i","video=VeylumaCam",
+        if sys.platform == "win32" or loopback:
+            source = ["dshow","-i","video=VeylumaCam"]
+            if loopback:
+                from v4l2_output import device_path
+                source = ["v4l2","-i",device_path()]
+            proc = subprocess.Popen([ffmpeg(),"-v","error","-f",*source,
                 "-frames:v","1","-vf","scale=1:1","-pix_fmt","rgb24","-f","rawvideo","-"],
                 stdout=subprocess.PIPE)
             try:
@@ -44,7 +48,9 @@ def check():
 
 
 if __name__ == "__main__":
-    if sys.platform == "linux":
+    if "--loopback" in sys.argv:
+        check(True)
+    elif sys.platform == "linux":
         with tempfile.TemporaryDirectory() as temp:
             os.environ["XDG_RUNTIME_DIR"] = temp
             p = subprocess.Popen(["pipewire"])

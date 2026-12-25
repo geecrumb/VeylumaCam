@@ -66,3 +66,22 @@ jobs:
           persist-credentials: false
       - name: Compile Core Media IO extension and bridge without signing
         run: bash native/mac/build.sh
+
+  linux-loopback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Set up a dedicated loopback on the disposable VM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends linux-headers-$(uname -r) v4l2loopback-dkms ffmpeg python3-pil python3-numpy
+          sudo modprobe v4l2loopback exclusive_caps=1 card_label=VeylumaCam
+          sudo udevadm settle
+          node=$(/usr/bin/python3 -c 'from v4l2_output import device_path; print(device_path())')
+          test -c "$node"
+          sudo chown "$USER" "$node"
+      - name: Receive the V4L2 test frame from a second process
+        run: /usr/bin/python3 check_camera.py --loopback

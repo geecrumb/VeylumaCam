@@ -68,6 +68,15 @@ def frame(image, size, zoom=100, x=50, y=50, brightness=0, contrast=100, mirror=
     return ImageOps.mirror(out) if mirror else out
 
 
+def person_alpha(background, strength=50):
+    # Preserve the old soft mask at 50. Stronger settings also downweight
+    # MediaPipe class 5 (accessories and other ambiguous objects) in mask().
+    t = (strength-50)/50
+    center = .5 + .39*t
+    width = .70 - .54*abs(t)
+    return np.clip((1-background-center+width/2)*(255/width),0,255).round().astype('uint8')
+
+
 class People:
     def __init__(self):
         import mediapipe as mp
@@ -77,12 +86,15 @@ class People:
             base_options=mp.tasks.BaseOptions(model_asset_buffer=model_bytes()),
             output_confidence_masks=True, output_category_mask=False))
 
-    def mask(self, image):
+    def mask(self, image, strength=50):
         small = image.resize((384,216), Image.Resampling.BILINEAR)
         result = self.model.segment(self.mp.Image(image_format=self.mp.ImageFormat.SRGB,
                                                   data=np.array(small)))
         background = result.confidence_masks[0].numpy_view().squeeze()
-        alpha = np.clip((0.85-background)*364,0,255).astype('uint8')
+        if strength > 50 and len(result.confidence_masks) >= 6:
+            other = result.confidence_masks[5].numpy_view().squeeze()
+            background = background + other*((strength-50)/50)
+        alpha = person_alpha(background,strength)
         return Image.fromarray(alpha).resize(image.size, Image.Resampling.BILINEAR)
 
 
