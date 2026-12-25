@@ -65,7 +65,7 @@ VeylumaCam uses its own camera components. OBS is not required. Camera output is
 | --- | --- |
 | Windows x64 | The package includes a DirectShow filter. From the extracted folder, run `./CameraSetup.ps1 Install` in an elevated 64-bit PowerShell session. Close camera apps before installation or removal. Use `./CameraSetup.ps1 Remove` to unregister it. Supports 64-bit DirectShow clients at 720p and 30 fps. |
 | Linux x86-64 | Use a running PipeWire session. The bundled helper publishes a video source while output is enabled. V4L2-only clients cannot see it. For a source checkout, install the PipeWire development headers and run `gcc -O2 native/linux.c -o veylumacam-pw $(pkg-config --cflags --libs libpipewire-0.3)`. |
-| macOS Apple silicon | Preview and recording only in the unsigned test distribution. Virtual output requires a signed camera extension. |
+| macOS Apple silicon | Preview and recording only in the unsigned test distribution. Virtual output requires a [signed camera extension](docs/macOS.md). |
 
 1. Select the physical webcam or **Test pattern** and click **Start**.
 2. Zoom in to adjust framing. Click **Choose media** to load a local background.

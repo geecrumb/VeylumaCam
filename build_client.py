@@ -20,7 +20,12 @@ def smoke(*cmd):
 
 
 def main():
-    run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed",
+    signing = sys.platform == "darwin" and bool(os.environ.get("APPLE_SIGN_IDENTITY"))
+    flags = []
+    if signing:
+        run("bash", "native/mac/build.sh")
+        flags = ["--codesign-identity", os.environ["APPLE_SIGN_IDENTITY"]]
+    run(sys.executable, "-m", "PyInstaller", *flags, "--noconfirm", "--windowed",
         "--onedir", "--name", "VeylumaCam", "--collect-all", "mediapipe",
         "--collect-all", "imageio_ffmpeg",
         "--hidden-import", "PIL.ImageQt", "--exclude-module", "PyQt6",
@@ -38,7 +43,10 @@ def main():
         bundle = folder.with_suffix(".app")
         run("plutil", "-replace", "NSCameraUsageDescription", "-string",
             "Preview and process your webcam feed locally.", bundle / "Contents/Info.plist")
-        run("codesign", "--force", "--sign", "-", bundle)
+        if signing:
+            run(sys.executable, "native/mac/embed.py")
+        else:
+            run("codesign", "--force", "--sign", "-", bundle)
         run("codesign", "--verify", "--deep", bundle)
         smoke(bundle / "Contents/MacOS/VeylumaCam")
         run("ditto", "-c", "-k", "--keepParent", bundle, output / "VeylumaCam-macOS-arm64.zip")

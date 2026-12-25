@@ -3,3 +3,17 @@ __pycache__/
 *.pyc
 *.mp4
 .DS_Store
+build/
+dist/
+packages/
+win-build/
+mac-build/
+*.spec
+*.provisionprofile
+*.mobileprovision
+*.p12
+*.pfx
+*.key
+.env
+appimagetool
+veylumacam-pw
