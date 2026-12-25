@@ -4,17 +4,20 @@
 #include <cmath>
 #include <memory>
 #include "tracking.h"
+#include "contour.h"
 #ifndef PREVIEW_ONLY
-#include <onnxruntime_cxx_api.h>
+#include "rvm.h"
 #endif
 
-enum class Segmenter { Portrait, Classic, Landscape };
+enum class Segmenter { Portrait, Classic, Balanced, Rvm };
+inline bool recurrent(Segmenter m){return m==Segmenter::Rvm || m==Segmenter::Balanced;}
 
 struct Settings {
     QSize size{1280,720};
     int light=0, contrast=100, zoom=100, x=50, y=50, mode=0, cut=50, blur=20;
     int inspection=0;
     Segmenter model=Segmenter::Portrait;
+    bool trimFurniture=true;
     int softness=45;
     bool mirror=false;
     QImage backdrop,room,paint;
@@ -180,20 +183,28 @@ inline QImage refineRoom(QImage &alpha,const QImage &source,const Settings &s,Po
 // Hold a separate history of scores and binary decisions. Never feed an
 // already feathered edge back into the next mask.
 class Matte {
+    ContourHistory contour;
     QImage scores,inside,previous;
     quint64 sessionId=0;
     qint64 roomKey=0;
     int cut=-1,zoom=0,x=0,y=0;
-    bool mirror=false;
+    bool mirror=false,trim=false;
     Segmenter model=Segmenter::Portrait;
 public:
-    void reset(){scores={};inside={};previous={};}
-    void process(QImage &alpha,const QImage &rgb,const Settings &s){
+    void reset(){scores={};inside={};previous={};contour.reset();}
+    void process(QImage &alpha,const QImage &rgb,const Settings &s,qint64 frame=0){
         const bool same=!scores.isNull() && scores.size()==alpha.size() &&
             sessionId==s.sessionId && model==s.model && cut==s.cut && roomKey==s.room.cacheKey() &&
-            zoom==s.zoom && x==s.x && y==s.y && mirror==s.mirror;
+            zoom==s.zoom && x==s.x && y==s.y && mirror==s.mirror && trim==s.trimFurniture;
+        trim=s.trimFurniture;
         sessionId=s.sessionId;model=s.model;cut=s.cut;roomKey=s.room.cacheKey();
         zoom=s.zoom;x=s.x;y=s.y;mirror=s.mirror;
+        if(!same)contour.reset();
+        if(recurrent(s.model)){
+            contour.apply(alpha,rgb,s.stability,frame);
+            scores=alpha;
+            return;
+        }
         QImage current(alpha.size(),QImage::Format_Grayscale8);
         for(int j=0;j<alpha.height();++j){
             auto a=alpha.scanLine(j),out=current.scanLine(j);
@@ -210,6 +221,14 @@ public:
                     int hold=std::clamp(46-motion,0,36)*s.stability/36;
                     // Large color changes follow the new video immediately.
                     int weight=std::min(hold,86);
+                    // Limit history when fresh scores contradict it strongly.
+                    // Avoid hanging on to the old silhouette in dim light,
+                    // where rapid motion may change RGB by only a few units.
+                    if(s.model==Segmenter::Portrait){
+                        int change=std::abs(a[i]-old[i]);
+                        weight=std::min(weight,std::max(0,84-change/3));
+                        hold=std::min(hold,weight);
+                    }
                     a[i]=uchar((a[i]*(100-weight)+old[i]*weight+50)/100);
                     threshold+=(was[i]?-1:1)*hold/3;
                 }
@@ -285,6 +304,59 @@ inline void applyPaint(QImage &alpha,const QImage &paint){
     }
 }
 
+// Keep RVM's fine contours within a short distance of the person. The
+// optional guide only removes pixels. It never restores a missing subject.
+inline void trimMatte(QImage &alpha,QImage support,const QImage &rgb,int cut){
+    const int w=alpha.width(),h=alpha.height();
+    Q_ASSERT(alpha.size()==support.size());
+    int overlap=0,active=0;
+    for(int y=0;y<h;y++){
+        auto a=alpha.constScanLine(y),p=support.constScanLine(y);
+        for(int x=0;x<w;x++) if(a[x]>=128){++active;overlap+=p[x]>=128;}
+    }
+    // Missing or unrelated Portrait evidence must not blank RVM.
+    if(!active || 6*overlap<=active)return;
+    // A borderline guide used to enable or disable all trimming at once.
+    // Fade its influence across the low-confidence overlap interval.
+    const int strength=std::min(255,(6*overlap-active)*255/active);
+    // Let support spread farther across uniform fabric than across a
+    // contrast edge. Every step has a cost, even on a flat wall.
+    const int decay=(7+cut/12)*512/w;
+    auto expand=[decay,w](uchar *p,int n,int step,const uchar *guide,int pitch){
+        auto advance=[&](int i,int j){
+            if(p[j*step]<=p[i*step])return;
+            int contrast=0;
+            for(int c=0;c<3;c++)
+                contrast=std::max(contrast,std::abs(guide[i*pitch+c]-guide[j*pitch+c]));
+            // Near-black clothing tends to lose a wider strip. Only
+            // extend through similarly dark neighbors inside RVM itself.
+            const auto v=guide+i*pitch;
+            const int light=std::max({v[0],v[1],v[2]});
+            const int base=std::max(3*512/w,decay*std::min(40,light+13)/40);
+            const int cost=base+2*std::max(0,contrast-5);
+            p[i*step]=uchar(std::max<int>(p[i*step],p[j*step]-cost));
+        };
+        for(int x=1;x<n;x++)advance(x,x-1);
+        for(int x=n-2;x>=0;x--)advance(x,x+1);
+    };
+    for(int y=0;y<h;y++)expand(support.scanLine(y),w,1,rgb.constScanLine(y),3);
+    for(int x=0;x<w;x++)expand(support.bits()+x,h,int(support.bytesPerLine()),
+                                rgb.constBits()+3*x,int(rgb.bytesPerLine()));
+    // Smooth only the furniture limit. This suppresses the sawtooth
+    // left by directional propagation without blurring hair in RVM.
+    auto guide=support.scaled(w/2,h/2,Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
+            .scaled(w,h,Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
+            .convertToFormat(QImage::Format_Grayscale8);
+    for(int y=0;y<h;y++){
+        auto a=alpha.scanLine(y);
+        auto p=guide.constScanLine(y);
+        for(int x=0;x<w;x++){
+            int cap=std::clamp(3*p[x]-220,0,255);
+            a[x]=uchar(a[x]-(strength*std::max(0,a[x]-cap)+127)/255);
+        }
+    }
+}
+
 class Effects {
     Matte matte;
     PersonTracker tracker;
@@ -293,7 +365,18 @@ class Effects {
     Pose pose;
 #ifndef PREVIEW_ONLY
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING,"VeylumaCam"};
-    std::unique_ptr<Ort::Session> session,portraitSession,landscapeSession;
+    std::unique_ptr<Ort::Session> session,portraitSession,rvmSession;
+    VideoMatte video;
+    Segmenter lastModel=Segmenter::Portrait;
+    QImage lastAlpha;
+    qint64 lastFrame=0;
+    QSize lastSize;
+    int lastX=0,lastY=0,lastZoom=0;
+    bool emptyChair=false;
+    void resetVideo(){
+        video.reset();lastFrame=0;lastAlpha={};
+        emptyChair=false;
+    }
     void openModel(std::unique_ptr<Ort::Session> &target,const char *path){
         if(target) return;
         QFile model(QString::fromLatin1(path));
@@ -332,51 +415,8 @@ class Effects {
         }
     }
 
-    // MediaPipe Selfie Segmentation Landscape. The ONNX Community export
-    // consumes sRGB floats in [0,1] and returns one foreground probability.
-    QImage landscapeMask(const QImage &src,int cut){
-        openModel(landscapeSession,":/landscape.onnx");
-        constexpr int w=256,h=144,n=w*h;
-        const auto shape=landscapeSession->GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
-        const bool planar=shape.size()==4 && shape[1]==3;
-        if(shape.size()!=4 || (!planar && shape[3]!=3))
-            throw std::runtime_error("Unexpected Landscape model input");
-        const auto rgb=src.scaled(w,h,Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
-                          .convertToFormat(QImage::Format_RGB888);
-        auto pixels=rgb.constBits();
-        std::vector<float> input(n*3);
-        for(int i=0;i<n;++i) for(int c=0;c<3;++c)
-            input[planar?c*n+i:i*3+c]=pixels[i*3+c]/255.f;
-        int64_t dims[]={1,planar?3:h,planar?h:w,planar?w:3};
-        auto mem=Ort::MemoryInfo::CreateCpu(OrtArenaAllocator,OrtMemTypeDefault);
-        auto tensor=Ort::Value::CreateTensor<float>(mem,input.data(),input.size(),dims,4);
-        Ort::AllocatorWithDefaultOptions allocator;
-        auto in=landscapeSession->GetInputNameAllocated(0,allocator);
-        auto out=landscapeSession->GetOutputNameAllocated(0,allocator);
-        const char *names[]={in.get(),out.get()};
-        auto result=landscapeSession->Run(Ort::RunOptions{nullptr},names,&tensor,1,names+1,1);
-        auto info=result[0].GetTensorTypeAndShapeInfo();
-        auto spatial=info.GetShape();
-        spatial.erase(std::remove(spatial.begin(),spatial.end(),1),spatial.end());
-        if(info.GetElementType()!=ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
-           spatial!=std::vector<int64_t>({h,w})) throw std::runtime_error("Unexpected Landscape output");
-        auto data=result[0].GetTensorData<float>();
-        QImage confidence(w,h,QImage::Format_Grayscale8);
-        auto dst=confidence.bits();
-        float center=.46f+(cut-50)*.006f;
-        for(int i=0;i<n;++i){
-            if(!std::isfinite(data[i]) || data[i]<-.001f || data[i]>1.001f)
-                throw std::runtime_error("Invalid Landscape score");
-            float u=std::clamp((data[i]-center)/.32f+.5f,0.f,1.f);
-            dst[i]=uchar(255*u*u*(3-2*u)+.5f);
-        }
-        // All masks share the same coordinates for tracking and room history.
-        return confidence.scaled(256,256,Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
-                         .convertToFormat(QImage::Format_Grayscale8);
-    }
-
     // PP-HumanSeg uses planar RGB [-1,1] and two probability maps.
-    QImage portraitMask(const QImage &src,int cut){
+    QImage portraitMask(const QImage &src,int cut,bool raw=false){
         openModel(portraitSession,":/portrait.onnx");
         constexpr int side=192,n=side*side;
         auto rgb=src.scaled(side,side,Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
@@ -401,13 +441,80 @@ class Effects {
         const float center=.46f+(cut-50)*.006f;
         for(int i=0;i<n;++i){
             float fg=p[n+i];
-            if(!std::isfinite(fg) || std::abs(p[i]+fg-1.f)>.01f)
+            if(!std::isfinite(fg) || !std::isfinite(p[i]) || std::abs(p[i]+fg-1.f)>.01f)
                 throw std::runtime_error("Invalid portrait confidence");
+            if(raw){a[i]=uchar(255*std::clamp(fg,0.f,1.f)+.5f);continue;}
             float u=std::clamp((fg-center)/.32f+.5f,0.f,1.f);
             a[i]=uchar(255*u*u*(3-2*u)+.5f);
         }
         return confidence.scaled(256,256,Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
                          .convertToFormat(QImage::Format_Grayscale8);
+    }
+    // An empty chair can look like a motionless torso to both matting
+    // models. After a sudden loss, ask the independent body model for
+    // evidence of *any* person, including partial and multiple subjects.
+    // The usual steady-state path needs no additional inference.
+    static bool lostSubject(const QImage &old,const QImage &now){
+        if(old.isNull() || old.size()!=now.size())return false;
+        int previous=0,current=0;
+        for(int y=0;y<now.height();y+=3){
+            auto a=old.constScanLine(y),b=now.constScanLine(y);
+            for(int x=0;x<now.width();x+=3){previous+=a[x];current+=b[x];}
+        }
+        return previous>now.width()*now.height()/2 && current*4<previous*3;
+    }
+    bool noBody(const QImage &src){
+        auto input=src.scaled(256,256,Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
+                      .convertToFormat(QImage::Format_RGB888);
+        QImage head(256,256,QImage::Format_Grayscale8),body(head.size(),head.format()),unused;
+        head.fill(0);classify(input,50,head,unused,body);
+        int faces=0,person=0;
+        for(int y=0;y<256;++y){
+            auto label=head.constScanLine(y),score=body.constScanLine(y);
+            for(int x=0;x<256;++x){
+                faces+=label[x]==2;person+=score[x]>180;
+            }
+        }
+        return faces<32 && person<(emptyChair?1400:1000);
+    }
+    QImage qualityMask(const QImage &src,const QImage &rgb,const Settings &s,qint64 frame){
+        openModel(rvmSession,":/rvm.onnx");
+        if(lastX!=s.x || lastY!=s.y || lastZoom!=s.zoom || lastSize!=src.size()){
+            resetVideo();
+            lastX=s.x;lastY=s.y;lastZoom=s.zoom;lastSize=src.size();
+        }
+        // A slow camera may return the same frame on multiple timer ticks.
+        // Don't advance the recurrent network when only a slider changed.
+        bool trim=s.trimFurniture || s.model==Segmenter::Balanced;
+        if(frame!=lastFrame || lastAlpha.isNull()){
+            auto next=video.predict(*rvmSession,rgb,s.model==Segmenter::Balanced?1.f:.75f);
+            if(trim && (emptyChair || lostSubject(lastAlpha,next))){
+                const bool nowEmpty=noBody(src);
+                if(nowEmpty!=emptyChair)matte.reset();
+                emptyChair=nowEmpty;
+            }
+            lastAlpha=next;lastFrame=frame;
+        }
+        if(!trim)emptyChair=false;
+        QImage alpha=lastAlpha;
+        if(emptyChair){alpha.fill(0);return alpha;}
+        if(trim){
+            auto support=portraitMask(src,s.cut,true).scaled(rgb.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
+                                                    .convertToFormat(QImage::Format_Grayscale8);
+            trimMatte(alpha,support,rgb,s.cut);
+        }
+        const float center=.5f+(s.cut-50)*.005f;
+        const float span=.78f-.006f*std::abs(s.cut-50);
+        uchar lut[256];
+        for(int v=0;v<=255;v++){
+            float t=std::clamp((v/255.f-center)/span+.5f,0.f,1.f);
+            lut[v]=uchar(255*t+.5f);
+        }
+        for(int y=0;y<alpha.height();++y){
+            auto a=alpha.scanLine(y);
+            for(int x=0;x<alpha.width();++x)a[x]=lut[a[x]];
+        }
+        return alpha;
     }
 #endif
     QImage mask(const QImage &src,int cut,QImage &regions,const Settings &roomSettings,const QImage &raw) {
@@ -421,27 +528,40 @@ class Effects {
         alpha.fill(0);if(!regions.isNull()) regions.fill(regionColor(0));
 #else
         // Keep the head tracker available for drawing and room calibration.
-        // Plain Portrait or Landscape output only needs one model per frame.
-        if(roomSettings.model==Segmenter::Classic || roomSettings.inspection>=1 ||
+        if(roomSettings.model==Segmenter::Classic || roomSettings.inspection==2 || roomSettings.inspection==3 ||
            !roomSettings.moving.empty() || !roomSettings.room.isNull())
             classify(small,cut,head,regions,alpha);
         if(roomSettings.model==Segmenter::Portrait) alpha=portraitMask(src,cut);
-        if(roomSettings.model==Segmenter::Landscape) alpha=landscapeMask(src,cut);
+        if(recurrent(roomSettings.model)){
+            const QSize dim=roomSettings.model==Segmenter::Balanced?QSize(320,180):QSize(512,288);
+            small=src.scaled(dim,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB888);
+            alpha=qualityMask(src,small,roomSettings,raw.cacheKey());
+        }
 #endif
         pose=tracker.locate(head,src.size());
         auto delta=refineRoom(alpha,raw,roomSettings,pose);
-        matte.process(alpha,small,roomSettings);
+        matte.process(alpha,small,roomSettings,raw.cacheKey());
         auto full=refineEdges(alpha,small,src,roomSettings.softness);
         roomSettings.moving.apply(full,pose,src,delta);
         return full;
     }
 
 public:
+    void clearHistory(){
+        matte.reset();tracker.reset();pose={};
+#ifndef PREVIEW_ONLY
+        resetVideo();
+#endif
+    }
     Pose currentPose() const {return pose;}
     QImage apply(QImage src,const Settings &s,QImage &inspection,QImage *drawing=nullptr) {
         if(cameraSession!=s.sessionId || s.mirror!=flipped){
-            tracker.reset();cameraSession=s.sessionId;flipped=s.mirror;
+            clearHistory();cameraSession=s.sessionId;flipped=s.mirror;
         }
+#ifndef PREVIEW_ONLY
+        if(!recurrent(s.model) || (!s.mode && !s.inspection) || s.model!=lastModel)resetVideo();
+        lastModel=s.model;
+#endif
         pose={};
         QImage im=fit(src,s.size,s.zoom,s.x,s.y);
         if(im.isNull()) return {};
@@ -453,7 +573,7 @@ public:
             if(s.inspection==2) regions=QImage(256,256,QImage::Format_RGB32);
             alpha=mask(im,s.cut,regions,s,src);
             applyPaint(alpha,s.paint);
-            if(drawing && (s.inspection==1 || s.inspection==3)) *drawing=im;
+            if(drawing && (s.inspection==3 || s.inspection==4)) *drawing=im;
         }
         if(s.light || s.contrast!=100) {
             uchar lut[256];

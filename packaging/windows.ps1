@@ -7,7 +7,8 @@ windeployqt --release --no-translations --no-compiler-runtime --no-opengl-sw sta
 if ($LASTEXITCODE) {throw 'Deployment failed'}
 $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 if (!(Test-Path $compiler)) {choco install innosetup -y --no-progress}
-& $compiler cpp/setup.iss
+$version = (Get-Content -Raw VERSION).Trim()
+& $compiler "/DVeylumaVersion=$version" packaging/setup.iss
 if ($LASTEXITCODE) {throw 'Setup failed'}
 $setup = (Get-ChildItem packages/*.exe).FullName
 $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG=setup.log' -PassThru
@@ -25,7 +26,7 @@ $p = Start-Process $exe -ArgumentList '--smoke-test' -PassThru
 if (!$p.WaitForExit(60000) -or $p.ExitCode -ne 0) {throw 'Installed app check failed'}
 $p = Start-Process $exe -ArgumentList '--test-record',"$env:TEMP\clip.mp4" -PassThru
 if (!$p.WaitForExit(30000) -or $p.ExitCode -ne 0) {throw 'MP4 test failed'}
-$sender = Start-Process $exe -ArgumentList '--test-camera' -PassThru
+$sender = Start-Process $exe -ArgumentList '--test-camera','--quality-output' -PassThru
 Start-Sleep -Seconds 2
 & $ffmpeg -v error -f dshow -i video=VeylumaCam -frames:v 1 -vf scale=1:1 -pix_fmt rgb24 -f rawvideo pixel.bin
 if ($LASTEXITCODE) {throw 'Failed to read the registered camera'}

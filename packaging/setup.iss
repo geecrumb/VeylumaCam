@@ -1,7 +1,7 @@
 [Setup]
 AppId=VeylumaCam
 AppName=VeylumaCam
-AppVersion=0.4.2
+AppVersion={#VeylumaVersion}
 DefaultDirName={autopf}\VeylumaCam
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -10,8 +10,8 @@ DisableProgramGroupPage=yes
 DisableDirPage=yes
 UninstallDisplayIcon={app}\VeylumaCam.exe
 OutputDir=..\packages
-OutputBaseFilename=VeylumaCam-0.4.2-Windows-x64-Setup
-SetupIconFile=app.ico
+OutputBaseFilename=VeylumaCam-{#VeylumaVersion}-Windows-x64-Setup
+SetupIconFile=..\cpp\app.ico
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

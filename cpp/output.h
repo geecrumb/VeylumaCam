@@ -122,7 +122,7 @@ public:
         auto openMac=reinterpret_cast<int(*)()>(bridge.resolve("vey_open"));
         sendMac=reinterpret_cast<int(*)(const uchar*)>(bridge.resolve("vey_send"));
         closeMac=reinterpret_cast<void(*)()>(bridge.resolve("vey_close"));
-        if(!openMac||!sendMac||!closeMac) return "This test build has no signed system extension.";
+        if(!openMac||!sendMac||!closeMac) return "This build has no signed camera extension.";
         if(openMac()){
             auto activate=reinterpret_cast<void(*)()>(bridge.resolve("vey_activate"));
             if(activate) activate();

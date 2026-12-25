@@ -1,0 +1,9 @@
+<RCC>
+  <qresource prefix="/">
+    <file alias="model.onnx">../model.onnx</file>
+    <file alias="portrait.onnx">../portrait.onnx</file>
+    <file alias="rvm.onnx">../rvm.onnx</file>
+    <file alias="rooms.webp">../assets/rooms.webp</file>
+    <file alias="logo.png">../assets/logo.png</file>
+  </qresource>
+</RCC>

@@ -6,7 +6,7 @@ mkdir -p "$d/lib" "$d/plugins"
 cp build/VeylumaCam build/veylumacam-pw "$d/"
 cp -L /usr/lib/x86_64-linux-gnu/libOpenGL.so.0 /usr/lib/x86_64-linux-gnu/libEGL.so.1 "$d/lib/"
 cp -r legal "$d/"
-cp docs/logo.png "$d/veyluma.png"
+cp assets/logo.png "$d/veyluma.png"
 cp -a ort/lib/libonnxruntime.so* "$d/lib/"
 for lib in Core Quick Qml QmlMeta QmlWorkerScript QmlModels Gui Network Widgets Multimedia DBus XcbQpa Concurrent OpenGL Svg WaylandClient WaylandEglClientHwIntegration; do
   if [[ -f "$q/lib/libQt6$lib.so.6" ]]; then cp -L "$q/lib/libQt6$lib.so.6" "$d/lib/"; fi
@@ -33,7 +33,7 @@ LD_LIBRARY_PATH="$PWD/$d/lib" ldd "$d/plugins/multimedia/libffmpegmediaplugin.so
 if grep -q "not found" linked.txt; then exit 1; fi
 curl -fsSL --retry 3 https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o tool
 chmod +x tool
-target=packages/VeylumaCam-0.4.2-Linux-x86_64.AppImage
+target="packages/VeylumaCam-$(cat VERSION)-Linux-x86_64.AppImage"
 ARCH=x86_64 ./tool --appimage-extract-and-run "$d" "$target"
 env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH QT_QPA_PLATFORM=offscreen timeout 60 "$target" --appimage-extract-and-run --smoke-test
 env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH QT_QPA_PLATFORM=offscreen timeout 60 "$target" --appimage-extract-and-run --test-record "$PWD/test.mp4"

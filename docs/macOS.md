@@ -1,16 +1,15 @@
 # macOS camera extension
 
-The public test ZIP contains the desktop editor for Apple silicon. The system extension needs separate signing and is excluded from that ZIP. The build jobs for the desktop editor and the Core Media IO components are independent.
+The public Apple silicon DMG supports preview, snapshots and silent MP4 recording. It omits the camera extension. The desktop app hides the virtual camera button when the bridge is absent.
 
-## Local distribution build
+## Development builds
 
-Use a Mac with Xcode, a Developer ID Application certificate, matching provisioning profiles and the Python dependencies in the desktop workflow. Never commit signing material.
+The [native workflow](../.github/workflows/native.yml) compiles the Swift Core Media IO extension and Objective-C bridge separately. Compiling these files does not establish that a signed extension can be installed, activated or discovered by another app.
 
-1. Register the application ID `com.geecrumb.veylumacam` and extension ID `com.geecrumb.veylumacam.camera`. Enable system extension installation for the host. Configure both profiles for the shared group `TEAMID.com.geecrumb.veylumacam.camera`, replacing `TEAMID` with the Apple developer team ID.
-2. Set `APPLE_TEAM_ID`, `APPLE_SIGN_IDENTITY`, `APP_PROFILE` and `CAMERA_PROFILE` locally. The first pair identifies the team and signing certificate. The last two are paths to the respective provisioning profiles. Use a larger `BUILD_NUMBER` when shipping an upgrade.
-3. Run `python build_client.py`. With the signing environment configured, the script builds the camera and bridge, signs PyInstaller dependencies, embeds the system extension and verifies the app before packaging it. Find the resulting ZIP under `packages/`.
-4. Notarize and staple the distribution with Apple's tools before sharing. Install the app in Applications, enable Virtual camera, approve the extension in System Settings if prompted and retry.
-
-The sink receives 1280 × 720 BGRA frames. The source publishes the received frames to Core Media IO clients. Validate activation, delivery, stop and upgrade on a signed development machine before distribution. The signing path and physical camera have not been tested in CI.
+1. Use Xcode and build the native CMake app for Apple silicon. Deploy Qt and ONNX Runtime into `build/VeylumaCam.app` as shown in [the packaging script](../packaging/mac.sh).
+2. Run `bash native/mac/build.sh`. The binaries go to `mac-build/`.
+3. Configure the app ID `com.geecrumb.veylumacam`, extension ID `com.geecrumb.veylumacam.camera` and shared group `TEAMID.com.geecrumb.veylumacam.camera`. Enable system extension installation for the host. Keep signing credentials and profiles out of Git.
+4. For local signing experiments, set `APPLE_TEAM_ID`, `APPLE_SIGN_IDENTITY`, `APP_PROFILE` and `CAMERA_PROFILE`. Sign nested dependencies with the appropriate identity. Run `python3 native/mac/embed.py` on the deployed bundle. The helper uses the host's version and build number and signs the bridge, extension and host. It does not update a previously created disk image.
+5. Verify signatures and entitlements. Test activation, approval, 1280 × 720 BGRA delivery, stopping and upgrades on a provisioned Mac before considering distribution. Notarization, stapling and distribution packaging are separate steps.
 
 [Apple's camera extension guide](https://developer.apple.com/documentation/coremediaio/creating-a-camera-extension-with-core-media-i-o)

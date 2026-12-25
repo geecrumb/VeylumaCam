@@ -5,10 +5,6 @@ Google MediaPipe Selfie Multiclass Segmenter, float32 v1. Copyright Google LLC.
 ONNX conversion by senty-au, unchanged weights. Apache License 2.0.
 https://huggingface.co/senty-au/selfie_multiclass_256x256-ONNX
 
-Google MediaPipe Selfie Segmentation Landscape. Copyright Google LLC.
-ONNX export by ONNX Community. Apache License 2.0.
-https://huggingface.co/onnx-community/mediapipe_selfie_segmentation_landscape
-
 PP-HumanSeg, PaddleSeg / OpenCV Zoo (March 2023 ONNX model).
 Apache License 2.0. Original weights distributed without modification.
 https://huggingface.co/opencv/human_segmentation_pphumanseg
@@ -23,3 +19,14 @@ reverse engineer for debugging modifications to them. No warranty is provided.
 
 Windows DirectShow base classes from Microsoft Windows classic samples.
 https://github.com/microsoft/Windows-classic-samples/tree/434f6002bdf9cf9829406c3ff2b33387982d6168
+
+Robust Video Matting. Shanchuan Lin, Linjie Yang, Imran Saleemi and Soumyadip Sengupta.
+MobileNetV3 FP32 ONNX, v1.0.0. Original release, unmodified.
+https://github.com/PeterL1n/RobustVideoMatting/releases/tag/v1.0.0
+Project source and export instructions
+https://github.com/PeterL1n/RobustVideoMatting
+https://github.com/PeterL1n/RobustVideoMatting/tree/onnx
+Model file and corresponding training weights
+https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx
+https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3.pth
+Upstream license in RVM-LICENSE.txt (GPL v3).

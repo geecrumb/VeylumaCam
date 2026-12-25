@@ -3,6 +3,10 @@
 #include <QtConcurrent>
 #include "effects.h"
 #include "output.h"
+#include "studio_ui.h"
+#include "process_usage.h"
+#include "profile_check.h"
+#include "contour_check.h"
 
 static QImage pattern(QSize s) {
     QImage im(s,QImage::Format_RGB32);
@@ -18,7 +22,7 @@ static QImage pattern(QSize s) {
     return im;
 }
 
-struct RenderedFrame { QImage output,inspection,raw; Pose pose; int view=0; };
+struct RenderedFrame { QImage output,inspection,raw; Pose pose; int view=0; double ms=0; };
 
 class Studio : public QWidget {
     Effects engine;
@@ -70,7 +74,25 @@ class Studio : public QWidget {
     QCheckBox *mirror=new QCheckBox("Mirror");
     QSlider *blur,*cut,*softness;
     QList<std::pair<QSlider*,int>> defaults;
-    QHBoxLayout *controls=new QHBoxLayout;
+    QLabel *timing=new QLabel;
+    QLabel *cpuValue=new QLabel,*ramValue=new QLabel,*localStatus=nullptr;
+    QTimer usageTimer;
+    QElapsedTimer usageClock;
+    ProcessUsage::Sample cpuSample;
+    void updateUsage(){
+        const auto cpu=cpuSample.update(ProcessUsage::cpuMicroseconds(),usageClock.nsecsElapsed()/1000,
+                                        QThread::idealThreadCount());
+        const auto ram=ProcessUsage::residentBytes();
+        cpuValue->setText(cpu?QString::number(*cpu,'f',1)+"%":"—");
+        ramValue->setText(ram?QString::number((*ram+524288)/1048576)+" MiB":"—");
+    }
+    double split=.5;
+    bool dragging=false;
+    int frameCount=0;
+    double elapsed=0;
+    void idlePreview(){
+        preview->setText("<img src=':/logo.png' width='88' height='88'><br><br><span style='font-size:20px;color:#e3eaf3;font-weight:600'>Camera is off</span><br><br>Choose a source below and click Start.");
+    }
 
     void error(QString text) {
         QMessageBox::warning(this,"VeylumaCam",text);
@@ -80,30 +102,15 @@ class Studio : public QWidget {
         (layout->addWidget(widgets),...);
         box->addLayout(layout);
     }
-    QVBoxLayout *panel(QString name,QString desc,QString tint){
-        auto box=new QFrame;
-        box->setObjectName("panel");
-        auto layout=new QVBoxLayout(box);
-        layout->setContentsMargins(16,12,16,14);
-        layout->setSpacing(9);
-        auto title=new QLabel(name);
-        title->setStyleSheet("font-weight:bold;font-size:23px;color:"+tint);
-        auto sub=new QLabel(desc);
-        sub->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
-        sub->setObjectName("sub");
-        row(layout,title,sub);
-        controls->addWidget(box,1);
-        return layout;
-    }
     QSlider *slider(QVBoxLayout *box,QString name,int &setting,int low,int high) {
         auto label=new QLabel(name);
         label->setFixedWidth(106);
         auto bar=new QSlider(Qt::Horizontal);
-        bar->setRange(low,high);bar->setValue(setting);
+        bar->setAccessibleName(name);bar->setRange(low,high);bar->setValue(setting);
         defaults.append({bar,setting});
         auto value=new QLabel(QString::number(setting));
-        value->setFixedWidth(36);
-        value->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
+        value->setObjectName("level");value->setFixedWidth(42);
+        value->setAlignment(Qt::AlignCenter);
         connect(bar,&QSlider::valueChanged,this,[this,&setting,value](int n){
             setting=n;value->setNum(n);
         });
@@ -147,7 +154,7 @@ class Studio : public QWidget {
         state->setText(status);
         for(auto w:{source,res,rate}) w->setEnabled(!running);
         go->setText(running?"Stop":"Start");
-        live->setEnabled(running);
+        live->setEnabled(running);live->setText(live->isChecked()?"Stop virtual camera":"Start virtual camera");
         if(setup) setup->setEnabled(!live->isChecked());
         updateTools();
         record->setEnabled(running);
@@ -262,7 +269,7 @@ class Studio : public QWidget {
         if(camera){camera->stop();capture.setCamera(nullptr);camera.reset();}
         live->setChecked(false);output.close();
         recorder.stop();latest={};last={};diagnostic={};
-        preview->setText("Choose a camera and click Start");
+        pending.waitForFinished();engine.clearHistory();timing->clear();elapsed=0;frameCount=0;idlePreview();
         refresh();
     }
     void start(){
@@ -305,6 +312,18 @@ class Studio : public QWidget {
         });
     }
     bool eventFilter(QObject *watched,QEvent *event) override {
+        if(watched==preview && settings.inspection==4 && !last.isNull()){
+            if(event->type()==QEvent::MouseButtonRelease){dragging=false;return true;}
+            if(event->type()==QEvent::MouseButtonPress || (dragging && event->type()==QEvent::MouseMove)){
+                auto mouse=static_cast<QMouseEvent*>(event);
+                int w=last.size().scaled(preview->size(),Qt::KeepAspectRatio).width();
+                if((mouse->buttons()&Qt::LeftButton) && w){
+                    dragging=true;
+                    split=std::clamp((mouse->position().x()-(preview->width()-w)*.5)/w,.02,.98);
+                    display();return true;
+                }
+            }
+        }
         if(watched!=preview || !brush->isEnabled() || !brush->currentIndex() || !running || last.isNull())
             return QWidget::eventFilter(watched,event);
         if(event->type()==QEvent::MouseButtonRelease){stroke={-1,-1};return true;}
@@ -343,12 +362,28 @@ class Studio : public QWidget {
     }
     void display(){
         const auto &shown=diagnostic.isNull()?last:diagnostic;
-        if(!shown.isNull()) preview->setPixmap(QPixmap::fromImage(shown.scaled(preview->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation)));
+        if(shown.isNull())return;
+        auto frame=shown.scaled(preview->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation);
+        if(settings.inspection==4 && !drawing.isNull()){
+            int x=qRound(frame.width()*split);
+            QPainter p(&frame);p.setRenderHint(QPainter::SmoothPixmapTransform);
+            p.save();p.setClipRect(0,0,x,frame.height());p.drawImage(frame.rect(),drawing);p.restore();
+            p.setPen(QPen(Qt::white,2));p.drawLine(x,0,x,frame.height());
+            p.setRenderHint(QPainter::Antialiasing);p.setBrush(Qt::white);
+            p.drawEllipse(QPoint(x,frame.height()/2),13,13);
+            p.setPen(Qt::black);p.drawText(x-13,frame.height()/2-13,26,26,Qt::AlignCenter,"↔");
+        }
+        preview->setPixmap(QPixmap::fromImage(frame));
     }
     void present(){
         if(!running||submitted!=generation) return;
         auto frame=pending.result();
         last=frame.output;
+        elapsed+=frame.ms;++frameCount;
+        if(frameCount>=10 || timing->text().isEmpty()){
+            timing->setText(QString("%1 × %2   ·   %3 ms / frame").arg(last.width()).arg(last.height()).arg(elapsed/frameCount,0,'f',1));
+            elapsed=0;frameCount=0;
+        }
         pose=frame.pose;
         drawing=frame.view==settings.inspection?frame.raw:QImage();
         updateTools();
@@ -392,87 +427,174 @@ class Studio : public QWidget {
         }
         stop(); pending.waitForFinished();e->accept();
     }
-    void resizeEvent(QResizeEvent *e) override { QWidget::resizeEvent(e);display(); }
+    void resizeEvent(QResizeEvent *e) override {
+        QWidget::resizeEvent(e);
+        if(localStatus)localStatus->setVisible(width()>=1160);
+        display();
+    }
 public:
     Studio(){
-        setWindowTitle("VeylumaCam");setWindowIcon(QIcon(":/logo.png"));resize(1160,790);
-        setStyleSheet(R"(
-            QWidget{background:#101622;color:#e9f1fb;font:14px 'Segoe UI',sans-serif}
-            #panel{background:#151f30;border-radius:12px}
-            #panel QLabel,#panel QSlider,#panel QCheckBox{background:transparent}
-            QPushButton,QComboBox,QSpinBox{padding:7px;background:#233248;border-radius:6px}
-            QPushButton:hover{background:#364d69}
-            QPushButton:checked,#go{background:#79e6c6;color:#102334;font-weight:bold}
-            QWidget:disabled{color:#7889a1}
-            QLabel#sub{font-size:13px;color:#abbeda}
-            QSlider::groove:horizontal{height:4px;background:#344760}
-            QSlider::sub-page:horizontal{background:#79e6c6}
-            QSlider::handle:horizontal{width:14px;margin:-5px 0;border-radius:7px;background:#79e6c6}
-            QSlider::handle:horizontal:disabled,QSlider::sub-page:horizontal:disabled{background:#435975}
-        )");
-        auto root=new QVBoxLayout(this);root->setContentsMargins(18,12,18,18);root->setSpacing(12);
-        auto mark=new QLabel;mark->setPixmap(windowIcon().pixmap(52));mark->setFixedSize(56,52);
-        auto name=new QLabel("VeylumaCam");name->setStyleSheet("color:#79e6c6;font-weight:bold;font-size:25px");
-        state->setAlignment(Qt::AlignRight|Qt::AlignVCenter);state->setObjectName("sub");
-        auto version=new QLabel("v"+QCoreApplication::applicationVersion());
-        version->setObjectName("appVersion");
-        version->setStyleSheet("background:#1d3040;color:#a6dace;border-radius:6px;padding:3px 8px;font-size:13px");
-        auto header=new QHBoxLayout;
-        header->setSpacing(10);
-        header->addWidget(mark);
-        header->addWidget(name);
-        header->addWidget(version,0,Qt::AlignVCenter);
+        using namespace StudioUi;
+        setObjectName("studio");
+        setWindowTitle("VeylumaCam");setWindowIcon(QIcon(":/logo.png"));resize(1300,800);
+        setMinimumSize(980,600);
+        setStyleSheet(StudioUi::style);
+        auto root=new QVBoxLayout(this);root->setContentsMargins(24,16,24,20);root->setSpacing(18);
+        auto mark=new QLabel;mark->setPixmap(windowIcon().pixmap(46));mark->setFixedSize(48,46);
+        auto header=new QHBoxLayout;header->setSpacing(12);
+        header->addWidget(mark);header->addWidget(label("VeylumaCam","name"));
+        header->addWidget(label("v"+QCoreApplication::applicationVersion(),"appVersion"),0,Qt::AlignVCenter);
         header->addStretch();
-        header->addWidget(state);
+        state->setObjectName("subtitle");header->addWidget(state);
+        live->setObjectName("primary");live->setCheckable(true);
+        live->setIcon(icon("Power","#28635a"));header->addWidget(live);
         root->addLayout(header);
+        auto body=new QHBoxLayout;body->setSpacing(20);root->addLayout(body,1);
+        auto left=new QVBoxLayout;left->setSpacing(14);body->addLayout(left,1);
+        auto canvas=card();auto stage=new QVBoxLayout(canvas);
+        stage->setContentsMargins(9,9,9,9);stage->setSpacing(8);left->addWidget(canvas,1);
         preview->setAlignment(Qt::AlignCenter);
-        preview->setText("Choose a camera and click Start");
-        preview->setStyleSheet("background:#080e18;color:#97acc8;border-radius:12px");
-        preview->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);preview->setMinimumHeight(135);
-        root->addWidget(preview,1);root->addLayout(controls);controls->setSpacing(12);
-        auto vey=panel("Vey","Veil · Background","#79e6c6");
-        auto luma=panel("Luma","Light & framing","#ffce91");
-        auto cam=panel("Cam","Camera & output","#8ebffd");
-        mode->addItems({"Original","Blur","Image, GIF or video"});
-        auto engineChoice=new QComboBox;
-        engineChoice->addItems({"Portrait","Classic","Landscape"});
-        engineChoice->setToolTip("Portrait detects people as a whole. Classic combines hair, face, skin, clothing and accessories. Landscape uses a 16:9 mask for video calls.");
-        mode->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
-        row(vey,mode,engineChoice);
-        connect(engineChoice,&QComboBox::currentIndexChanged,this,[this](int i){settings.model=static_cast<Segmenter>(i);});
+        preview->setStyleSheet("background:#080b11;color:#98a6bb;border-radius:10px");
+        preview->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);preview->setMinimumHeight(155);
+        stage->addWidget(preview,1);idlePreview();
+
         auto inspect=new QComboBox;
-        inspect->addItems({"Preview: Output","Preview: Cutout mask","Preview: Head & body","Draw on camera"});
-        vey->addWidget(inspect);
-        legend->setWordWrap(true);legend->hide();vey->addWidget(legend);
+        inspect->addItems({"Output","Mask","Head & body","Paint","Compare"});
+        inspect->setObjectName("inspection");
+        auto toolbar=new QHBoxLayout;toolbar->setSpacing(6);stage->addLayout(toolbar);
+        toolbar->addWidget(selector(inspect,{"Output","Mask","Body","Paint","Compare"},true),1);
+        auto snap=new QPushButton;snap->setIcon(icon("Snapshot","#b1bfd0"));snap->setToolTip("Save the edited frame as a PNG");
+        snap->setAccessibleName("Save snapshot");snap->setFixedSize(42,40);toolbar->addWidget(snap);
+        connect(snap,&QPushButton::clicked,this,[this]{
+            const auto still=last;
+            if(still.isNull()){error("Start the camera before taking a snapshot.");return;}
+            auto file=QFileDialog::getSaveFileName(this,"Save snapshot",QDir(QStandardPaths::writableLocation(
+                QStandardPaths::PicturesLocation)).filePath("VeylumaCam-"+QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss")+".png"),"PNG (*.png)");
+            if(file.isEmpty())return;
+            if(!file.endsWith(".png",Qt::CaseInsensitive)){
+                file+=".png";
+                if(QFile::exists(file)){error("Choose a new file name.");return;}
+            }
+            if(!still.save(file,"PNG"))error("Could not save your snapshot.");
+        });
+        legend->setObjectName("sub");legend->setWordWrap(true);legend->hide();stage->addWidget(legend);
+        auto cameraRow=card();auto sourceBar=new QHBoxLayout(cameraRow);sourceBar->setContentsMargins(14,12,14,12);
+        auto camMark=new QLabel;camMark->setPixmap(icon("Cam","#8dbfff").pixmap(25));sourceBar->addWidget(camMark);
+        sourceBar->addWidget(source,1);go->setObjectName("primary");sourceBar->addWidget(go);
+        record->setObjectName("record");sourceBar->addWidget(record);left->addWidget(cameraRow);
+        auto foot=new QHBoxLayout;left->addLayout(foot);
+        localStatus=label("On-device processing");
+        foot->addWidget(localStatus);foot->addStretch();
+        timing->setObjectName("sub");foot->addWidget(timing);
+        auto metric=[foot](const QString &name,QLabel *value,const QString &widthHint,const QString &tip){
+            foot->addSpacing(10);
+            auto caption=label(name,"metric");
+            caption->setToolTip(tip);value->setToolTip(tip);value->setAccessibleName(name);
+            value->setObjectName(name.toLower()+"Value");
+            value->setFixedWidth(value->fontMetrics().horizontalAdvance(widthHint)+4);
+            value->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
+            foot->addWidget(caption);foot->addWidget(value);
+        };
+        metric("CPU",cpuValue,"100.0%","VeylumaCam process CPU time across all available logical processors, sampled once a second.");
+        metric("RAM",ramValue,"9999 MiB","Current resident memory of the VeylumaCam desktop process, in mebibytes.");
+        connect(&usageTimer,&QTimer::timeout,this,&Studio::updateUsage);
+        usageClock.start();updateUsage();usageTimer.start(1000);
+
+        auto rail=card("rail");rail->setFixedWidth(382);body->addWidget(rail);
+        auto side=new QVBoxLayout(rail);side->setContentsMargins(8,8,8,8);side->setSpacing(8);
+        auto tabs=new QHBoxLayout;side->addLayout(tabs);tabs->setSpacing(6);
+        auto tabgroup=new QButtonGroup(this);
+        auto pages=new QStackedWidget;side->addWidget(pages,1);
+        auto makeTab=[&](QString text,QColor accent){
+            auto tab=new QPushButton(text);tab->setIcon(icon(text,accent));tab->setIconSize(QSize(21,21));
+            tab->setCheckable(true);tab->setObjectName("nav");tabs->addWidget(tab,1);
+            tabgroup->addButton(tab,pages->count());tab->setChecked(!pages->count());
+            auto view=new QScrollArea;view->setWidgetResizable(true);view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            auto page=new QWidget;page->setObjectName("page");view->setWidget(page);pages->addWidget(view);
+            auto box=new QVBoxLayout(page);box->setContentsMargins(11,7,11,10);box->setSpacing(10);
+            return box;
+        };
+        auto vey=makeTab("Vey","#7de6cc"),luma=makeTab("Luma","#ffcf8c"),cam=makeTab("Cam","#8dbfff");
+        connect(tabgroup,&QButtonGroup::idClicked,pages,&QStackedWidget::setCurrentIndex);
+        vey->addWidget(label("Background","section"));
+        mode->addItems({"Original","Blur","Image, GIF or video"});
+        vey->addWidget(selector(mode,{"Off","Blur","Media"}));
+        auto media=new QWidget;auto gallery=new QHBoxLayout(media);
+        gallery->setContentsMargins(0,0,0,0);gallery->setSpacing(6);
+        QImage sheet(":/rooms.webp");
+        const QStringList names={"Studio","Mountain lake","Gallery","Sunset"};
+        auto sceneGroup=new QButtonGroup(this);sceneGroup->setExclusive(false);
+        for(int i=0;i<4 && !sheet.isNull();i++){
+            auto scene=sheet.copy(i%2*836+2,i/2*470+2,832,467);
+            auto tile=new QPushButton;tile->setObjectName("tile");tile->setCheckable(true);
+            tile->setFixedHeight(59);tile->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+            tile->setIcon(QIcon(QPixmap::fromImage(fit(scene,QSize(138,96)))));tile->setIconSize({69,48});
+            tile->setToolTip(names[i]);tile->setAccessibleName(names[i]);gallery->addWidget(tile,1);
+            sceneGroup->addButton(tile,i);
+            connect(tile,&QPushButton::clicked,this,[this,sceneGroup,scene,i]{
+                player.stop();player.setSource(QUrl());gif.stop();gif.setFileName(QString());
+                for(auto button:sceneGroup->buttons())button->setChecked(button==sceneGroup->button(i));
+                settings.backdrop=scene;choose->setText("+   Add image, GIF or video");mode->setCurrentIndex(2);setMode(2);
+            });
+        }
+        vey->addWidget(media);vey->addWidget(choose);
+        choose->setText("+   Add image, GIF or video");
+        connect(mode,&QComboBox::currentIndexChanged,this,[this,media,sceneGroup](int i){
+            if(i==2 && settings.backdrop.isNull() && gif.fileName().isEmpty() && player.source().isEmpty() && sceneGroup->button(0))
+                sceneGroup->button(0)->click();
+            media->setVisible(!sceneGroup->buttons().isEmpty() && i==2);
+        });
+        media->hide();
+        blur=slider(vey,"Blur strength",settings.blur,1,60);
+        section(vey,"Person cutout");
+        auto engineChoice=new QComboBox;engineChoice->setObjectName("profile");
+        engineChoice->addItems({"Performance","Balanced","Quality"});
+        vey->addWidget(selector(engineChoice,{"Performance","Balanced","Quality"}));
+        auto modelInfo=label("");modelInfo->setWordWrap(true);modelInfo->setMinimumHeight(34);vey->addWidget(modelInfo);
+        auto trim=new QCheckBox("Reduce furniture");trim->setObjectName("trim");trim->setChecked(settings.trimFurniture);
+        trim->setToolTip("Check the outline against Portrait and check for an empty chair when the person leaves. Turn off to preserve more clothing.");
+        vey->addWidget(trim);
+        connect(trim,&QCheckBox::toggled,this,[this](bool on){settings.trimFurniture=on;});
+        auto profile=[this,modelInfo,trim](int i){
+            settings.model=i==2?Segmenter::Rvm:i==1?Segmenter::Balanced:Segmenter::Portrait;
+            trim->setVisible(i==2);
+            modelInfo->setText(i==2?"RVM · Uses earlier frames to follow motion. Highest CPU use.":
+                i==1?"RVM + Portrait · Tracks motion at lower resolution and reduces furniture.":
+                "Portrait · Lowest CPU use. Start here for video calls and dark clothing.");
+        };
+        connect(engineChoice,&QComboBox::currentIndexChanged,this,profile);profile(0);
         connect(inspect,&QComboBox::currentIndexChanged,this,[this](int index){
             settings.inspection=index;
-            diagnostic={};drawing={};updateTools();display();
-            cut->setEnabled(settings.mode || index==1 || index==3);
-            softness->setEnabled(cut->isEnabled());
+            diagnostic={};drawing={};dragging=false;split=.5;
+            preview->setCursor(index==4?Qt::SplitHCursor:Qt::ArrowCursor);
+            updateTools();display();
+            cut->setEnabled(settings.mode || index==1 || index==3);softness->setEnabled(cut->isEnabled());
             legend->setVisible(index!=0);
-            legend->setText(index==3 ? "Local camera · Red marks the removed background." : index==1 ? "Local only · White stays, black is replaced, gray blends." :
-                "Local only · <b style='color:#ffb64c'>Head</b> · <b style='color:#37e1c7'>Body + clothes</b> · <b style='color:#c587ff'>Accessories</b>");
+            legend->setText(index==4?"Local comparison · Drag the divider between the original and the output." :
+                index==3?"Local paint view · Red marks the removed background.":
+                index==1?"Local mask · White stays, black is replaced, gray blends." :
+                "Body map · <b style='color:#ffb64c'>Head</b> · <b style='color:#37e1c7'>Body and clothes</b> · <b style='color:#c587ff'>Accessories</b> · Separate from the cutout");
         });
         auto tools=new QWidget;
-        auto bar=new QHBoxLayout(tools);bar->setContentsMargins(0,0,0,0);
+        auto toolBox=new QVBoxLayout(tools);toolBox->setContentsMargins(0,0,0,0);auto bar=new QHBoxLayout;toolBox->addLayout(bar);
         brush->addItem("View only",128);brush->addItem("Keep",255);
         brush->addItem("Remove",0);brush->addItem("Restore AI",128);
         diameter->setRange(4,240);diameter->setValue(48);diameter->setSuffix(" px");
         layer->addItems({"Follow person","Fixed area"});
         bar->addWidget(layer);bar->addWidget(brush);bar->addWidget(diameter);
         bar->addWidget(clearPaint);bar->addStretch();
-        bar->addWidget(reattach);bar->addWidget(trackingState);
+        trackingState->setObjectName("sub");row(toolBox,trackingState,reattach);
         connect(layer,&QComboBox::currentIndexChanged,this,[this]{
             brush->setCurrentIndex(0);stroke={-1,-1};updateTools();
         });
         connect(reattach,&QPushButton::clicked,this,[this]{
             if(pose.valid()){settings.moving.track=pose.track;stroke={-1,-1};updateTools();}
         });
-        root->insertWidget(2,tools);tools->hide();
+        stage->addWidget(tools);tools->hide();
         preview->installEventFilter(this);
         connect(inspect,&QComboBox::currentIndexChanged,this,[this,tools](int index){
-            tools->setVisible(index==1 || index==3);
-            if(index!=1) brush->setCurrentIndex(0);
+            tools->setVisible(index==3);
+            brush->setCurrentIndex(0);if(index==4)preview->setCursor(Qt::SplitHCursor);
         });
         connect(brush,&QComboBox::currentIndexChanged,this,[this](int n){
             stroke={-1,-1};preview->setCursor(n?Qt::CrossCursor:Qt::ArrowCursor);
@@ -482,11 +604,12 @@ public:
             stroke={-1,-1};updateTools();
         });
         auto stability=slider(vey,"Stability %",settings.stability,0,100);
-        stability->setToolTip("Smooth changing edges. Lower for faster response.");
+        stability->setToolTip("In Balanced and Quality, higher values steady quiet edges while moving areas follow the camera. Lower if movement lags.");
         cut=slider(vey,"Cutout %",settings.cut,0,100);
+        cut->setToolTip("Lower to keep more of the outline. Raise to trim the edges. Start at 50 and check Cutout mask.");
         softness=slider(vey,"Edge softness",settings.softness,0,100);
         softness->setToolTip("Lower for crisp outlines. Raise for softer transitions at hair and shoulders.");
-        blur=slider(vey,"Blur strength",settings.blur,1,60);
+        section(vey,"Room calibration");
         choose->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
         auto overlay=new QVBoxLayout(preview);
         countdown->setStyleSheet("background:#101c2b;color:#7be6c5;padding:12px;font-size:22px;font-weight:bold");
@@ -501,22 +624,24 @@ public:
             updateLearning();countdown->show();progress.start(50);
         });
         connect(forget,&QPushButton::clicked,this,[this]{settings.room={};finishLearning("Background cleared");});
-        vey->addWidget(choose);hint->setObjectName("sub");hint->setWordWrap(true);vey->addWidget(hint);
+        hint->setObjectName("sub");hint->setWordWrap(true);vey->addWidget(hint);
+        vey->addStretch();luma->addWidget(label("Light","section"));
         slider(luma,"Brightness",settings.light,-100,100);
         slider(luma,"Contrast",settings.contrast,0,200);
+        section(luma,"Framing");
         slider(luma,"Zoom %",settings.zoom,100,400);
         slider(luma,"Horizontal",settings.x,0,100);
         slider(luma,"Vertical",settings.y,0,100);
-        auto reset=new QPushButton("Reset image");row(luma,mirror,reset);
+        auto reset=new QPushButton("Reset all");row(luma,mirror,reset);luma->addStretch();
         for(const auto &d:QMediaDevices::videoInputs())if(!d.description().contains("VeylumaCam",Qt::CaseInsensitive)){
             devices<<d;source->addItem(d.description());
         }
         source->addItem("Test pattern");source->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
-        source->setMinimumWidth(120);go->setObjectName("go");go->setMinimumWidth(78);
-        row(cam,source,go);
+        source->setMinimumWidth(120);go->setMinimumWidth(88);
+        cam->addWidget(label("Capture","section"));
         for(int w:{1280,1920,640}){int h=w*9/16;res->addItem(QString("%1 × %2").arg(w).arg(h),QSize(w,h));}
         for(int n:{30,25,15}) rate->addItem(QString::number(n)+" FPS",n);
-        row(cam,res,rate);
+        row(cam,res,rate);section(cam,"Virtual camera");
         backend->addItem("Automatic",0);
 #ifdef Q_OS_LINUX
         backend->addItem("PipeWire",2);
@@ -528,30 +653,33 @@ public:
 #else
         backend->setParent(this);backend->hide();
 #endif
-        live->setCheckable(true);cam->addWidget(live);
+
         auto tip=new QLabel;
 #ifdef Q_OS_MACOS
         if(!QFile::exists(QCoreApplication::applicationDirPath()+"/../Frameworks/libveyluma.dylib")){
             live->hide();tip->setText("Preview and recording only. Camera output needs a signed extension.");
         }
 #elif defined(Q_OS_LINUX)
-        tip->setText("Discord desktop: check Camera setup. Enable Virtual camera before opening Discord.");
+        tip->setText("For Discord desktop, check Camera setup. Start the virtual camera before opening Discord.");
 #else
         tip->setText("Select VeylumaCam in your calling app after starting output.");
 #endif
         tip->setObjectName("sub");tip->setWordWrap(true);cam->addWidget(tip);
         kbps->setRange(250,50000);kbps->setSingleStep(250);kbps->setValue(5000);kbps->setSuffix(" kbit/s");
-        row(cam,kbps,record);
+        section(cam,"MP4 recording");cam->addWidget(kbps);
+        auto note=label("Applies to silent MP4 recordings. Your calling app controls the video bitrate during calls.");
+        note->setWordWrap(true);cam->addWidget(note);cam->addStretch();
         connect(mode,&QComboBox::currentIndexChanged,this,&Studio::setMode);
         connect(mirror,&QCheckBox::toggled,this,[this](bool on){settings.mirror=on;});
-        connect(reset,&QPushButton::clicked,this,[this,engineChoice]{
-            engineChoice->setCurrentIndex(0);
+        connect(reset,&QPushButton::clicked,this,[this,engineChoice,trim,inspect]{
+            engineChoice->setCurrentIndex(0);trim->setChecked(true);inspect->setCurrentIndex(0);
             for(auto pair:defaults)pair.first->setValue(pair.second);
             settings.paint={};settings.moving={};updateTools();brush->setCurrentIndex(0);
             mirror->setChecked(false);mode->setCurrentIndex(0);
         });
-        connect(choose,&QPushButton::clicked,this,[this]{
-            loadMedia(QFileDialog::getOpenFileName(this,"Background",{},"Media (*.png *.jpg *.jpeg *.bmp *.webp *.gif *.mp4 *.mov *.mkv *.webm *.avi *.m4v)"));
+        connect(choose,&QPushButton::clicked,this,[this,sceneGroup]{
+            auto file=QFileDialog::getOpenFileName(this,"Background",{},"Media (*.png *.jpg *.jpeg *.bmp *.webp *.gif *.mp4 *.mov *.mkv *.webm *.avi *.m4v)");
+            if(!file.isEmpty()){for(auto b:sceneGroup->buttons())b->setChecked(false);loadMedia(file);}
         });
         player.setVideoSink(&video);player.setLoops(QMediaPlayer::Infinite);
         connect(&video,&QVideoSink::videoFrameChanged,this,[this](const QVideoFrame &f){
@@ -590,10 +718,10 @@ public:
             submitted=generation;
             pending.setFuture(QtConcurrent::run([this,frame=latest,config=settings]{
                 try{
-                    RenderedFrame result;
+                    RenderedFrame result;QElapsedTimer measure;measure.start();
                     result.view=config.inspection;
                     result.output=engine.apply(frame,config,result.inspection,&result.raw);
-                    result.pose=engine.currentPose();
+                    result.pose=engine.currentPose();result.ms=measure.nsecsElapsed()/1e6;
                     return result;
                 }
                 catch(const std::exception &e){qWarning()<<e.what();return RenderedFrame{};}
@@ -605,6 +733,14 @@ public:
     void demo(){
         source->setCurrentIndex(devices.size());start();
     }
+#ifdef VEYLUMA_SCREENSHOTS
+    void sampleImage(const QImage &sample){
+        source->setItemText(devices.size(),"Sample image");
+        demo();
+        latest=sample;
+        connect(&tick,&QTimer::timeout,this,[this,sample]{latest=sample.copy();});
+    }
+#endif
     void testRecording(QString path){
         demo();
         connect(&recorder,&QMediaRecorder::recorderStateChanged,this,[this,path](auto state){
@@ -629,6 +765,17 @@ public:
             qWarning()<<"Application version missing from the header";
             QCoreApplication::exit(22);return;
         }
+        if(findChildren<QPushButton*>("tile").size()!=4){
+            qWarning()<<"Built-in scenes unavailable. Check the WebP plugin.";
+            QCoreApplication::exit(67);return;
+        }
+        ProcessUsage::Sample probeCpu;
+        if(probeCpu.update(0,0,4) || probeCpu.update(500000,1000000,4)!=12.5 ||
+           probeCpu.update(5500000,2000000,4)!=100.0 || probeCpu.update({},3000000,4) ||
+           probeCpu.update(6000000,4000000,4) || !ProcessUsage::cpuMicroseconds() ||
+           ProcessUsage::residentBytes().value_or(0)<=0){
+            qWarning()<<"Process counter check failed";QCoreApplication::exit(66);return;
+        }
         // A crisp color boundary offset from the mask grid should pull
         // the guided edge toward the matching color without changing solids.
         QImage boundary(16,12,QImage::Format_Grayscale8);boundary.fill(0);
@@ -649,6 +796,7 @@ public:
             qWarning()<<"Guided edge check failed"<<h[81]<<h[82]<<crispBand<<softBand;
             QCoreApplication::exit(46);return;
         }
+        if(!checkContours()){QCoreApplication::exit(65);return;}
         // Stable surfaces should tolerate noisy scores. Motion and a new
         // camera session must discard old foreground decisions.
         Settings opts;
@@ -746,16 +894,31 @@ public:
         if(tones.size()<20 || personAlpha(shirt,1,0)<210 || personAlpha(arm,1,0)<210 ||
            personAlpha(shirt,1,1)>10){QCoreApplication::exit(11);return;}
         demo();
-        settings.inspection=1;
-        settings.model=Segmenter::Landscape;
+        auto profile=findChild<QComboBox*>("profile");
+        auto view=findChild<QComboBox*>("inspection");
+        auto trim=findChild<QCheckBox*>("trim");
+        if(!profile || !view || !trim || profile->count()!=3 || settings.model!=Segmenter::Portrait){
+            QCoreApplication::exit(60);return;
+        }
+        profile->setCurrentIndex(2);
+        if(!trim->isVisible() || settings.model!=Segmenter::Rvm){QCoreApplication::exit(61);return;}
+        trim->click();
+        if(settings.trimFurniture){QCoreApplication::exit(62);return;}
+        trim->click();
+        view->setCurrentIndex(1);
         mode->setCurrentIndex(1);
         QTimer::singleShot(25000,this,[]{QCoreApplication::exit(5);});
-        connect(&pending,&QFutureWatcher<RenderedFrame>::finished,this,[this]{
+        connect(&pending,&QFutureWatcher<RenderedFrame>::finished,this,[this,profile,view]{
             if(last.isNull()){QCoreApplication::exit(6);return;}
             if(diagnostic.size()!=last.size() || diagnostic==last){QCoreApplication::exit(13);return;}
+            if(settings.model==Segmenter::Rvm){
+                profile->setCurrentIndex(1);
+                if(settings.model!=Segmenter::Balanced){QCoreApplication::exit(63);return;}
+                return;
+            }
             if(settings.mode==1){
-                settings.inspection=2;
-                settings.model=Segmenter::Portrait;
+                view->setCurrentIndex(2);
+                profile->setCurrentIndex(0);
                 settings.backdrop=QImage(320,180,QImage::Format_RGB32);
                 settings.backdrop.fill(QColor(250,15,164));mode->setCurrentIndex(2);
             } else if(last.pixelColor(120,100).red()>190 && last.pixelColor(120,100).green()<80) {
@@ -819,7 +982,7 @@ int main(int argc,char **argv){
             }
             scene.fill(QColor(132,137,141));
             {QPainter draw(&scene);draw.drawImage(192,0,subject);}
-            for(int cut:{0,50}) for(auto model:{Segmenter::Classic,Segmenter::Portrait,Segmenter::Landscape}){
+            for(int cut:{0,50}) for(auto model:{Segmenter::Classic,Segmenter::Portrait,Segmenter::Balanced}){
                 s.model=model;s.cut=cut;
                 effects.apply(scene,s,inspection);
                 double face=coverage({395,85,40,44}), chest=coverage({312,260,134,112});
@@ -844,7 +1007,7 @@ int main(int argc,char **argv){
             fabric.setColorAt(0,QColor(19,22,25));fabric.setColorAt(.55,QColor(5,6,9));
             fabric.setColorAt(1,QColor(14,17,20));p.fillPath(shirt,fabric);
         }
-        for(int cut:{0,50}) for(auto model:{Segmenter::Classic,Segmenter::Portrait,Segmenter::Landscape}){
+        for(int cut:{0,50}) for(auto model:{Segmenter::Classic,Segmenter::Portrait,Segmenter::Balanced}){
             s.model=model;s.cut=cut;
             effects.apply(scene,s,inspection);
             double center=coverage({310,357,155,128});
@@ -854,7 +1017,7 @@ int main(int argc,char **argv){
                    <<"center"<<center<<"shoulder"<<shoulder<<"outside"<<outside;
             if(model==Segmenter::Portrait && (center<85 || shoulder<75 || outside>5)) return 45;
         }
-        return 0;
+        return checkProfiles(scene);
     }
     if(args.contains("--test-camera")){
         Output o;
@@ -870,7 +1033,13 @@ int main(int argc,char **argv){
         QImage test(1280,720,QImage::Format_RGB32);test.fill(QColor(149,90,79));
         Settings adjustment;adjustment.contrast=300;adjustment.light=36;
         Effects effects;QImage debug;
-        test=effects.apply(test,adjustment,debug);
+        if(args.contains("--quality-output")){
+            adjustment.model=Segmenter::Rvm;adjustment.mode=2;adjustment.inspection=4;
+            adjustment.backdrop=QImage(test.size(),QImage::Format_RGB32);
+            adjustment.backdrop.fill(QColor(230,28,8));test.fill(Qt::black);
+        }
+        QImage raw;
+        test=effects.apply(test,adjustment,debug,&raw);
         QTimer timer;
         QObject::connect(&timer,&QTimer::timeout,[&]{if(!o.send(test))app.exit(4);});
         timer.start(33);QTimer::singleShot(9000,&app,&QCoreApplication::quit);
@@ -882,7 +1051,8 @@ int main(int argc,char **argv){
     if(args.contains("--screenshot")){
         studio.demo();
         for(auto combo:studio.findChildren<QComboBox*>())
-            if(combo->findText("Landscape")>=0) combo->setCurrentText("Landscape");
+            if(combo->objectName()=="profile")combo->setCurrentIndex(2);
+            else if(combo->findText("Blur")>=0)combo->setCurrentIndex(2);
         QTimer::singleShot(750,&studio,[&]{studio.grab().save("studio.png");studio.close();});
     }
     return app.exec();

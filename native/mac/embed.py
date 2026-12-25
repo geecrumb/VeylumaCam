@@ -11,7 +11,7 @@ extension = identifier + ".camera"
 team = os.environ["APPLE_TEAM_ID"]
 identity = os.environ["APPLE_SIGN_IDENTITY"]
 service = team + "." + extension
-app = Path("dist/VeylumaCam.app")
+app = Path("build/VeylumaCam.app")
 bundle = app/"Contents/Library/SystemExtensions"/(extension+".systemextension")
 bridge = app/"Contents/Frameworks/libveyluma.dylib"
 for name in ("APP_PROFILE","CAMERA_PROFILE"):
@@ -36,7 +36,8 @@ def entitlements(bundle_id):
 
 
 if not (app/"Contents/Info.plist").exists():
-    raise RuntimeError("Run the signed PyInstaller build first")
+    raise RuntimeError("Build the CMake app bundle and deploy its Qt dependencies first")
+metadata = plistlib.loads((app/"Contents/Info.plist").read_bytes())
 (bundle/"Contents/MacOS").mkdir(parents=True,exist_ok=True)
 shutil.copy2("mac-build/VeylumaCamera",bundle/"Contents/MacOS/VeylumaCamera")
 shutil.copy2("mac-build/libveyluma.dylib",bridge)
@@ -45,7 +46,8 @@ shutil.copy2(os.environ["CAMERA_PROFILE"],bundle/"Contents/embedded.provisionpro
 (bundle/"Contents/Info.plist").write_bytes(plistlib.dumps({
     "CFBundleIdentifier":extension,"CFBundleExecutable":"VeylumaCamera",
     "CFBundleName":"VeylumaCam Camera","CFBundlePackageType":"SYSX",
-    "CFBundleShortVersionString":"0.1.0","CFBundleVersion":os.environ.get("BUILD_NUMBER","1"),
+    "CFBundleShortVersionString":metadata["CFBundleShortVersionString"],
+    "CFBundleVersion":metadata["CFBundleVersion"],
     "LSMinimumSystemVersion":"13.0",
     "NSSystemExtensionUsageDescription":"Make edited video available to camera apps.",
     "CMIOExtension":{"CMIOExtensionMachServiceName":service}

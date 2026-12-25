@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['cpp/**', 'CMakeLists.txt', '.github/workflows/native.yml', 'native/**', 'docs/logo.png']
+    paths: ['cpp/**', 'CMakeLists.txt', '.github/workflows/native.yml', 'native/**', 'assets/**', 'packaging/**', 'model/**', 'tests/**', 'VERSION', 'releases/**']
 permissions:
   contents: read
 jobs:
@@ -38,17 +38,17 @@ jobs:
       - name: Prepare app icon
         if: runner.os == 'Windows'
         run: |
-          magick docs/logo.png -define icon:auto-resize=256,128,64,48,32,16 cpp/app.ico
-      - name: Verify native runtime and offline model
+          magick assets/logo.png -define icon:auto-resize=256,128,64,48,32,16 cpp/app.ico
+      - name: Verify native runtime and offline models
         shell: bash
-        run: bash cpp/prepare.sh
+        run: bash packaging/prepare.sh
       - name: Compile C++ client
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --config Release --parallel 3
       - name: Package Linux AppImage and test
         if: runner.os == 'Linux'
-        run: bash cpp/linux.sh
+        run: bash packaging/linux.sh
       - name: Test head tracking on two positions and an empty frame
         if: runner.os == 'Linux'
         run: |
@@ -56,12 +56,15 @@ jobs:
           python3 -m pip download --only-binary=:all: --python-version 311 --platform manylinux2014_x86_64 --no-deps scikit-image==0.24.0 -d /tmp/fixture
           python3 -c 'from zipfile import ZipFile; import glob; open("astronaut.png","wb").write(ZipFile(glob.glob("/tmp/fixture/*.whl")[0]).read("skimage/data/astronaut.png"))'
           QT_QPA_PLATFORM=offscreen timeout 60 packages/*.AppImage --appimage-extract-and-run --test-person "$PWD/astronaut.png"
+      - name: Compile experimental macOS camera separately
+        if: runner.os == 'macOS'
+        run: bash native/mac/build.sh
       - name: Package macOS disk image and test
         if: runner.os == 'macOS'
-        run: bash cpp/mac.sh
+        run: bash packaging/mac.sh
       - name: Build and verify Windows installer
         if: runner.os == 'Windows'
-        run: ./cpp/windows.ps1
+        run: ./packaging/windows.ps1
       - uses: actions/upload-artifact@v7
         with:
           name: native-${{ runner.os }}
@@ -86,7 +89,7 @@ jobs:
           test -c "$node"
           sudo chown "$USER" "$node"
           chmod +x *.AppImage
-          QT_QPA_PLATFORM=offscreen ./*.AppImage --appimage-extract-and-run --test-camera --v4l2 &
+          QT_QPA_PLATFORM=offscreen ./*.AppImage --appimage-extract-and-run --test-camera --quality-output --v4l2 &
           pid=$!
           sleep 3
           timeout 9 ffmpeg -loglevel error -f v4l2 -i "$node" -frames:v 1 -vf scale=1:1 -pix_fmt rgb24 -f rawvideo pixel
@@ -102,7 +105,7 @@ jobs:
           wireplumber & manager=$!
           trap 'kill "$manager" "$server" || true' EXIT
           sleep 2
-          QT_QPA_PLATFORM=offscreen ./*.AppImage --appimage-extract-and-run --test-camera &
+          QT_QPA_PLATFORM=offscreen ./*.AppImage --appimage-extract-and-run --test-camera --quality-output &
           sender=$!
           sleep 3
           pw-cli ls Node | grep -i veylumacam
@@ -113,7 +116,7 @@ jobs:
 
   publish:
     needs: [desktop, loopback]
-    if: github.event_name == 'push' && github.event.head_commit.message == 'Publish VeylumaCam 0.4.2 native desktop edition'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Publish VeylumaCam ')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -130,10 +133,16 @@ jobs:
       - name: Publish tested packages and checksums
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
+          version=$(cat VERSION)
+          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          [[ "$RELEASE_MESSAGE" == "Publish VeylumaCam $version native desktop edition" ]]
+          tag="v$version"
           cd packages
-          files=(VeylumaCam-0.4.2-Windows-x64-Setup.exe VeylumaCam-0.4.2-Linux-x86_64.AppImage VeylumaCam-0.4.2-macOS-arm64.dmg)
+          files=("VeylumaCam-$version-Windows-x64-Setup.exe" "VeylumaCam-$version-Linux-x86_64.AppImage" "VeylumaCam-$version-macOS-arm64.dmg")
+          for package in "${files[@]}"; do test -s "$package"; done
           sha256sum "${files[@]}" > SHA256SUMS.txt
-          gh release create v0.4.2 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "VeylumaCam 0.4.2 · Landscape and smoother mask edges" --notes-file ../releases/0.4.2.md "${files[@]}" SHA256SUMS.txt
-          gh release view v0.4.2 --repo "$GITHUB_REPOSITORY" --json assets,isDraft | tee release.json | jq -e '(.isDraft==false) and (.assets|length==4) and all(.assets[]; .size>0)'
-          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=success -f context=native/packages -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v0.4.2"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "VeylumaCam $version" --notes-file "../releases/$version.md" "${files[@]}" SHA256SUMS.txt
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets,isDraft | tee release.json | jq -e '(.isDraft==false) and (.assets|length==4) and all(.assets[]; .size>0)'
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=success -f context=native/packages -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag"
