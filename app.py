@@ -1,0 +1,355 @@
+import sys
+import time
+from pathlib import Path
+from collections import deque
+
+import numpy as np
+from PIL import Image
+from PySide6.QtCore import Qt, QThread, Signal, QTimer, QCameraPermission
+from PySide6.QtGui import QPixmap, QImage
+from PySide6.QtMultimedia import QCamera, QMediaDevices, QMediaCaptureSession, QVideoSink
+from PySide6.QtWidgets import (QApplication,QWidget,QLabel,QPushButton,QSlider,QComboBox,
+    QVBoxLayout,QHBoxLayout,QFileDialog,QCheckBox,QSpinBox,QMessageBox,QSizePolicy)
+from studio import People, Backdrop, Recorder, frame, composite
+
+
+def qt_image(image):
+    return QImage(image.tobytes(), image.width, image.height, image.width*3, QImage.Format_RGB888).copy()
+
+
+class Engine(QThread):
+    preview = Signal(QImage)
+    failure = Signal(str)
+    state = Signal(str)
+
+    def __init__(self, size, fps, options):
+        super().__init__()
+        self.size, self.fps, self.options = size, fps, options
+        self.queue = deque(maxlen=1)
+
+    def run(self):
+        people = media = camera = record = None
+        due = time.monotonic()
+        last = due
+        try:
+            while not self.isInterruptionRequested():
+                if not self.queue:
+                    if time.monotonic()-last > 8:
+                        raise RuntimeError('No video signal. Check the source and camera permissions.')
+                    self.msleep(5)
+                    continue
+                q = self.queue.pop()
+                last = time.monotonic()
+                settings, mode, blur, path, live, dest, kbps = self.options
+                rgb = q.convertToFormat(QImage.Format_RGB888)
+                raw = Image.frombytes('RGB', (rgb.width(),rgb.height()), bytes(rgb.constBits()),
+                                      'raw','RGB',rgb.bytesPerLine())
+                image = frame(raw,self.size,**settings)
+                if mode != 2 and media:
+                    media.close()
+                    media = None
+                if mode:
+                    if people is None:
+                        self.state.emit('Loading segmentation model …')
+                        people = People()
+                    if mode == 2 and (not media or media.path != path):
+                        if media:
+                            media.close()
+                        media = Backdrop(path,self.size)
+                    image = composite(image,people.mask(image),blur,media if mode == 2 else None)
+                if live:
+                    if not camera:
+                        import pyvirtualcam
+                        camera = pyvirtualcam.Camera(width=self.size[0],height=self.size[1],fps=self.fps)
+                    camera.send(np.asarray(image))
+                elif camera:
+                    camera.close()
+                    camera = None
+                if record and (not dest or record.path != dest):
+                    old,record = record,None
+                    old.close()
+                if dest:
+                    if not record:
+                        record = Recorder(dest,self.size,self.fps,kbps)
+                        record.path = dest
+                    record.write(image)
+                self.preview.emit(qt_image(image))
+                self.state.emit((camera.device if camera else 'Preview only') +
+                                ('   •   Recording MP4' if record else ''))
+                due = max(due+1/self.fps,time.monotonic())
+                self.msleep(max(0,int((due-time.monotonic())*1000)))
+        except Exception as error:
+            self.failure.emit(str(error))
+        finally:
+            for obj in (camera,record,media,people.model if people else None):
+                if obj:
+                    try:
+                        obj.close()
+                    except Exception as error:
+                        self.failure.emit(str(error))
+
+
+def pattern():
+    y,x = np.mgrid[:720,:1280]
+    colors = np.array([[14,23,42],[30,53,85],[30,103,127],[43,170,165],
+                       [123,230,197],[253,207,147],[251,138,104],[191,83,98]],dtype='uint8')
+    rings = np.hypot(x-640,y-360)
+    idx = np.where(rings<250,7-x//160,x//160)
+    arr = colors[idx]
+    arr[(abs(rings-250)<2)|(abs(rings-140)<2)|(abs(x-640)<1)|(abs(y-360)<1)] = 255
+    return qt_image(Image.fromarray(arr))
+
+
+class Studio(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle('VeylumaCam')
+        self.resize(1120,680)
+        self.setStyleSheet("""
+        QWidget {background:#101622;color:#e9f1fb;font:14px 'Segoe UI',sans-serif}
+        QPushButton,QComboBox,QSpinBox {padding:8px;background:#233248;border-radius:6px}
+        QPushButton:hover {background:#324965}
+        QPushButton:checked,#go {background:#79e6c6;color:#102334;font-weight:bold}
+        QWidget:disabled {color:#73849b}
+        QLabel#title {font-size:26px;font-weight:bold;color:#79e6c6}
+        QLabel#group {font-weight:bold;color:#98b3d4}
+        QSlider::groove:horizontal {height:4px;background:#344760}
+        QSlider::sub-page:horizontal {background:#79e6c6}
+        QSlider::handle:horizontal {width:14px;margin:-5px 0;border-radius:7px;background:#79e6c6}
+        """)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(24,22,24,22)
+        root.setSpacing(28)
+        left,right = QVBoxLayout(),QVBoxLayout()
+        root.addLayout(left,3)
+        root.addLayout(right,1)
+        def row(parent,*widgets):
+            layout = QHBoxLayout()
+            parent.addLayout(layout)
+            for w in widgets:
+                layout.addWidget(w)
+        def label(s, name='group'):
+            w = QLabel(s)
+            w.setObjectName(name)
+            return w
+        def combo(values):
+            w = QComboBox()
+            w.addItems(values)
+            return w
+        self.status = QLabel('Ready')
+        self.status.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
+        row(left,label('VeylumaCam','title'),self.status)
+        self.devices = QMediaDevices.videoInputs()
+        self.source = combo([d.description() for d in self.devices]+['Test pattern'])
+        self.res = combo(['1280 × 720','1920 × 1080','640 × 360'])
+        self.rate = combo(['30 FPS','25 FPS','15 FPS'])
+        self.go = QPushButton('Start')
+        self.go.setObjectName('go')
+        self.go.clicked.connect(self.toggle)
+        row(left,self.source,self.res,self.rate,self.go)
+        self.view = QLabel('Choose a source and click Start')
+        self.view.setAlignment(Qt.AlignCenter)
+        self.view.setStyleSheet('background:#080e18;color:#93aac6;border-radius:12px')
+        self.view.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored)
+        left.addWidget(self.view,1)
+        self.live = QPushButton('Virtual camera')
+        self.rec = QPushButton('Record MP4')
+        for button in (self.live,self.rec):
+            button.setCheckable(True)
+            button.setEnabled(False)
+        self.kbps = QSpinBox()
+        self.kbps.setRange(250,50000)
+        self.kbps.setValue(5000)
+        self.kbps.setSuffix(' kbit/s')
+        row(left,self.live,label('MP4'),self.kbps,self.rec)
+        self.sliders = {}
+        def slider(key,name,low,high,start):
+            w = QSlider(Qt.Horizontal)
+            w.setRange(low,high)
+            w.setValue(start)
+            value = QLabel(str(start))
+            value.setFixedWidth(36)
+            w.valueChanged.connect(lambda n:value.setText(str(n)))
+            row(right,QLabel(name),w,value)
+            self.sliders[key] = w
+        right.addWidget(label('01    LIGHT'))
+        slider('brightness','Brightness',-100,100,0)
+        slider('contrast','Contrast',0,200,100)
+        right.addWidget(label('02    FRAMING'))
+        slider('zoom','Zoom %',100,400,100)
+        slider('x','Horizontal',0,100,50)
+        slider('y','Vertical',0,100,50)
+        self.mirror = QCheckBox('Mirror horizontally')
+        right.addWidget(self.mirror)
+        right.addWidget(label('03    BACKGROUND'))
+        self.mode = combo(['Original','Blur','Image, GIF or video'])
+        right.addWidget(self.mode)
+        slider('blur','Blur strength',1,60,20)
+        self.file = QPushButton('Choose media…')
+        right.addWidget(self.file)
+        info = QLabel('The first background effect downloads a model from Google. Frames are processed locally.')
+        info.setWordWrap(True)
+        info.setStyleSheet('color:#99abc3;font-size:12px')
+        right.addWidget(info)
+        reset = QPushButton('Reset image')
+        right.addWidget(reset)
+        self.path = self.dest = ''
+        self.worker = self.cam = None
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.feed_test)
+        self.session = QMediaCaptureSession(self)
+        self.sink = QVideoSink(self)
+        self.session.setVideoSink(self.sink)
+        self.sink.videoFrameChanged.connect(self.feed)
+        self.file.clicked.connect(self.choose)
+        self.mode.currentIndexChanged.connect(self.sync)
+        self.mirror.toggled.connect(self.sync)
+        self.live.toggled.connect(self.sync)
+        self.rec.clicked.connect(self.record)
+        reset.clicked.connect(self.reset)
+        for w in self.sliders.values():
+            w.valueChanged.connect(self.sync)
+        self.sync()
+
+    def reset(self):
+        for key,val in zip(self.sliders,[0,100,100,50,50,20]):
+            self.sliders[key].setValue(val)
+        self.mode.setCurrentIndex(0)
+        self.mirror.setChecked(False)
+
+    def choose(self):
+        name,_ = QFileDialog.getOpenFileName(self,'Background','','Media (*.jpg *.png *.jpeg *.webp *.bmp *.gif *.mp4 *.mov *.mkv *.webm)')
+        if name:
+            self.path = name
+            self.file.setText(Path(name).name[:27])
+            self.mode.setCurrentIndex(2)
+            self.sync()
+
+    def record(self, enabled):
+        if enabled:
+            name,_ = QFileDialog.getSaveFileName(self,'New MP4','','MP4 (*.mp4)')
+            if name and not name.lower().endswith('.mp4'):
+                name += '.mp4'
+            if name and Path(name).exists():
+                QMessageBox.warning(self,'Recording','Choose a filename that does not already exist.')
+                name = ''
+            self.dest = name
+        else:
+            self.dest = ''
+        self.rec.setChecked(bool(self.dest))
+        self.rec.setText('Stop recording' if self.dest else 'Record MP4')
+        self.kbps.setEnabled(not self.dest)
+        self.sync()
+
+    def sync(self):
+        values = {k:w.value() for k,w in self.sliders.items()}
+        blur = values.pop('blur')
+        values['mirror'] = self.mirror.isChecked()
+        mode = self.mode.currentIndex()
+        self.sliders['blur'].setEnabled(mode == 1)
+        if mode == 2 and not self.path:
+            mode = 1
+            self.file.setText('Choose media · Blur active')
+        self.options = values,mode,blur,self.path,self.live.isChecked(),self.dest,self.kbps.value()
+        if self.worker:
+            self.worker.options = self.options
+
+    def feed_test(self):
+        self.worker.queue.append(self.test)
+
+    def feed(self, video):
+        if self.worker and self.cam and video.isValid():
+            image = video.toImage()
+            if not image.isNull():
+                self.worker.queue.append(image)
+
+    def toggle(self):
+        if self.worker:
+            self.stop()
+            return
+        idx = self.source.currentIndex()
+        if idx < len(self.devices) and sys.platform == 'darwin':
+            perm = QCameraPermission()
+            app = QApplication.instance()
+            status = app.checkPermission(perm)
+            if status == Qt.PermissionStatus.Undetermined:
+                app.requestPermission(perm,lambda _:self.toggle())
+                return
+            if status == Qt.PermissionStatus.Denied:
+                self.status.setText('Allow camera access in macOS')
+                return
+        self.sync()
+        size = [(1280,720),(1920,1080),(640,360)][self.res.currentIndex()]
+        fps = int(self.rate.currentText().split()[0])
+        self.worker = Engine(size,fps,self.options)
+        self.worker.preview.connect(self.show_frame)
+        self.worker.state.connect(self.status.setText)
+        self.worker.failure.connect(self.error)
+        self.worker.finished.connect(self.finished)
+        self.go.setText('Stop')
+        for w in (self.source,self.rate,self.res):
+            w.setEnabled(False)
+        self.live.setEnabled(True)
+        self.rec.setEnabled(True)
+        self.status.setText('Starting…')
+        self.worker.start()
+        if idx == len(self.devices):
+            self.test = pattern()
+            self.timer.start(1000//fps)
+        else:
+            device = self.devices[idx]
+            self.cam = QCamera(device)
+            formats = device.videoFormats()
+            if formats:
+                def score(f):
+                    r = f.resolution()
+                    return (f.maxFrameRate()<fps,abs(r.width()-size[0])+abs(r.height()-size[1]))
+                self.cam.setCameraFormat(min(formats,key=score))
+            self.session.setCamera(self.cam)
+            self.cam.errorOccurred.connect(self.camera_error)
+            self.cam.start()
+
+    def camera_error(self,code,message):
+        if self.worker:
+            self.stop()
+            self.error(message)
+
+    def show_frame(self,image):
+        self.view.setPixmap(QPixmap.fromImage(image).scaled(self.view.size(),Qt.KeepAspectRatio,Qt.SmoothTransformation))
+
+    def stop(self):
+        self.timer.stop()
+        if self.cam:
+            cam,self.cam = self.cam,None
+            cam.stop()
+            self.session.setCamera(None)
+        self.worker.requestInterruption()
+        for w in (self.go,self.live,self.rec):
+            w.setEnabled(False)
+
+    def error(self,message):
+        QMessageBox.warning(self,'VeylumaCam',message)
+
+    def finished(self):
+        self.stop()
+        self.worker = None
+        self.live.setChecked(False)
+        self.record(False)
+        self.view.clear()
+        self.status.setText('Stopped')
+        self.go.setText('Start')
+        for w in (self.go,self.source,self.rate,self.res):
+            w.setEnabled(True)
+
+    def closeEvent(self,event):
+        if self.worker:
+            self.stop()
+            self.worker.wait()
+        event.accept()
+
+
+if __name__ == '__main__':
+    app = QApplication(sys.argv)
+    window = Studio()
+    window.show()
+    sys.exit(app.exec())
