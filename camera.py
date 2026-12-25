@@ -108,4 +108,28 @@ def open_camera(size,fps):
         return WindowsCamera()
     if sys.platform == 'linux':
         return PipeWireCamera(size,fps)
-    raise RuntimeError('Virtual output requires the signed VeylumaCam camera extension for macOS.')
+    if sys.platform == 'darwin':
+        return MacCamera()
+    raise RuntimeError('Unsupported camera platform')
+
+
+class MacCamera:
+    device = 'VeylumaCam · 720p'
+    def __init__(self):
+        bridge = ROOT.parent/'Frameworks/libveyluma.dylib'
+        if not bridge.exists():
+            raise RuntimeError('The macOS camera extension needs a signed distribution build.')
+        self.lib = ctypes.CDLL(str(bridge))
+        self.lib.vey_send.argtypes = [ctypes.c_char_p]
+        if self.lib.vey_open():
+            self.lib.vey_activate()
+            raise RuntimeError('Check camera extension approval in System Settings, then retry.')
+
+    def send(self,image):
+        if image.size != (1280,720):
+            image = image.resize((1280,720),Image.Resampling.BILINEAR)
+        if self.lib.vey_send(image.convert('RGBA').tobytes('raw','BGRA')):
+            raise RuntimeError('The camera extension stopped accepting video.')
+
+    def close(self):
+        self.lib.vey_close()

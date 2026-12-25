@@ -53,3 +53,16 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 30
+      - name: Check native camera on disposable runner
+        if: runner.os != 'macOS'
+        run: python check_camera.py
+
+  camera-extension:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Compile Core Media IO extension and bridge without signing
+        run: bash native/mac/build.sh
