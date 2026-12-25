@@ -18,3 +18,11 @@ mac-build/
 appimagetool
 veylumacam-pw
 model/*.tflite
+/ort/
+/model.onnx
+/ort.tgz
+/ort.zip
+/legal/
+/disk/
+/VeylumaCam.AppDir/
+/cpp/app.ico

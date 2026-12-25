@@ -89,7 +89,7 @@ public:
         }
 #elif defined(Q_OS_WIN)
         QSettings key("HKEY_CLASSES_ROOT\\CLSID\\{922BEAB1-7373-419A-8E64-4787787816EA}\\InprocServer32",QSettings::NativeFormat);
-        if(!key.contains("Default")&&!key.contains(".")) return "Run the Windows installer to register the camera.";
+        if(key.allKeys().isEmpty()) return "Run the Windows installer to register the camera.";
         mapping=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,1280*720*3+16,L"Local\\VeylumaCam.video.v1");
         if(mapping) view=(uchar*)MapViewOfFile(mapping,FILE_MAP_WRITE,0,0,1280*720*3+16);
         if(!view){close();return "Unable to open the camera frame buffer.";}

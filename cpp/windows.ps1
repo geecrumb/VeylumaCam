@@ -18,3 +18,5 @@ Remove-Item Env:QT_PLUGIN_PATH -ErrorAction SilentlyContinue
 $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
 $p = Start-Process $exe -ArgumentList '--smoke-test' -PassThru
 if (!$p.WaitForExit(60000) -or $p.ExitCode -ne 0) {throw 'Installed app check failed'}
+$p = Start-Process $exe -ArgumentList '--test-record',"$env:TEMP\clip.mp4" -PassThru
+if (!$p.WaitForExit(30000) -or $p.ExitCode -ne 0) {throw 'MP4 test failed'}

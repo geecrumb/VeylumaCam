@@ -16,6 +16,7 @@ macdeployqt "$app" -no-translations -always-overwrite
 codesign --force --deep --sign - "$app"
 codesign --verify --deep "$app"
 env -u DYLD_LIBRARY_PATH -u QT_PLUGIN_PATH QT_QPA_PLATFORM=offscreen "$app/Contents/MacOS/VeylumaCam" --smoke-test
+env -u DYLD_LIBRARY_PATH -u QT_PLUGIN_PATH QT_QPA_PLATFORM=offscreen "$app/Contents/MacOS/VeylumaCam" --test-record "$PWD/test.mp4"
 ditto "$app" disk/VeylumaCam.app
 ln -s /Applications disk/Applications
 hdiutil create -volname VeylumaCam -srcfolder disk -format UDZO packages/VeylumaCam-0.3.0-macOS-arm64.dmg

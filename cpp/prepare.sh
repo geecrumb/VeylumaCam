@@ -14,7 +14,7 @@ if [[ $arch == win* ]]; then ext=zip; fi
 pkg=onnxruntime-$arch-1.22.0
 curl -fsSL --retry 3 "https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/$pkg.$ext" -o "ort.$ext"
 verify "$sha" "ort.$ext"
-if [[ $ext = zip ]]; then unzip -q ort.zip; else tar xzf ort.tgz; fi
+if [[ $ext = zip ]]; then cmake -E tar xf ort.zip; else tar xzf ort.tgz; fi
 mv "$pkg" ort
 mkdir -p legal packages
 cp ort/LICENSE legal/ONNXRuntime.txt

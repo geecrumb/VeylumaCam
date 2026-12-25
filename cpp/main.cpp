@@ -355,6 +355,23 @@ public:
     void demo(){
         source->setCurrentIndex(devices.size());start();
     }
+    void testRecording(QString path){
+        demo();
+        connect(&recorder,&QMediaRecorder::recorderStateChanged,this,[this,path](auto state){
+            if(state==QMediaRecorder::StoppedState) {
+                QTimer::singleShot(100,this,[this,path]{
+                    QFile videoFile(path);
+                    bool valid=videoFile.open(QIODevice::ReadOnly) && videoFile.size()>1000 &&
+                               videoFile.read(128).contains("ftyp");
+                    qInfo()<<"MP4 bytes"<<videoFile.size();
+                    stop();QCoreApplication::exit(valid?0:8);
+                });
+            }
+        });
+        QTimer::singleShot(250,this,[this,path]{beginRecording(path);});
+        QTimer::singleShot(2300,this,[this]{recorder.stop();});
+        QTimer::singleShot(12000,this,[]{QCoreApplication::exit(7);});
+    }
     void smoke(){
         demo();
         mode->setCurrentIndex(1);
@@ -387,6 +404,7 @@ int main(int argc,char **argv){
         return app.exec();
     }
     Studio studio;studio.show();
+    if(args.contains("--test-record"))studio.testRecording(args.last());
     if(args.contains("--smoke-test"))studio.smoke();
     if(args.contains("--screenshot")){
         studio.demo();
