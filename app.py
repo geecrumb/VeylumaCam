@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt, QThread, Signal, QTimer, QCameraPermission
 from PySide6.QtGui import QPixmap, QImage, QIcon
 from PySide6.QtMultimedia import QCamera, QMediaDevices, QMediaCaptureSession, QVideoSink
 from PySide6.QtWidgets import (QApplication,QWidget,QLabel,QPushButton,QSlider,QComboBox,
-    QVBoxLayout,QHBoxLayout,QFileDialog,QCheckBox,QSpinBox,QMessageBox,QSizePolicy)
+    QVBoxLayout,QHBoxLayout,QFileDialog,QCheckBox,QSpinBox,QMessageBox,QSizePolicy,QFrame)
 from studio import People, Backdrop, Recorder, frame, composite
 
 
@@ -120,25 +120,40 @@ class Studio(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle('VeylumaCam')
-        self.resize(1120,680)
+        self.resize(1160,800)
         self.setStyleSheet("""
         QWidget {background:#101622;color:#e9f1fb;font:14px 'Segoe UI',sans-serif}
-        QPushButton,QComboBox,QSpinBox {padding:8px;background:#233248;border-radius:6px}
+        QPushButton,QComboBox,QSpinBox {padding:7px;background:#233248;border-radius:6px}
         QPushButton:hover {background:#324965}
         QPushButton:checked,#go {background:#79e6c6;color:#102334;font-weight:bold}
         QWidget:disabled {color:#73849b}
         QLabel#title {font-size:26px;font-weight:bold;color:#79e6c6}
+        QFrame#panel {background:#151f30;border-radius:12px}
+        #panel QLabel,#panel QSlider,#panel QCheckBox {background:transparent}
         QLabel#group {font-weight:bold;color:#98b3d4}
         QSlider::groove:horizontal {height:4px;background:#344760}
         QSlider::sub-page:horizontal {background:#79e6c6}
         QSlider::handle:horizontal {width:14px;margin:-5px 0;border-radius:7px;background:#79e6c6}
         """)
-        root = QHBoxLayout(self)
-        root.setContentsMargins(24,22,24,22)
-        root.setSpacing(28)
-        left,right = QVBoxLayout(),QVBoxLayout()
-        root.addLayout(left,3)
-        root.addLayout(right,1)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18,12,18,18)
+        root.setSpacing(12)
+        controls = QHBoxLayout()
+        controls.setSpacing(12)
+        def panel(name,caption,color):
+            box = QFrame()
+            box.setObjectName('panel')
+            layout = QVBoxLayout(box)
+            layout.setContentsMargins(16,12,16,14)
+            layout.setSpacing(8)
+            heading = QLabel(name)
+            heading.setStyleSheet(f'color:{color};font-size:23px;font-weight:bold')
+            sub = QLabel(caption)
+            sub.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
+            sub.setStyleSheet('color:#a7bbd5;font-size:13px')
+            row(layout,heading,sub)
+            controls.addWidget(box,1)
+            return layout
         def row(parent,*widgets):
             layout = QHBoxLayout()
             parent.addLayout(layout)
@@ -161,7 +176,10 @@ class Studio(QWidget):
         mark = QLabel()
         mark.setFixedSize(52,52)
         mark.setPixmap(logo.scaled(52,52,Qt.KeepAspectRatio,Qt.SmoothTransformation))
-        row(left,mark,label('VeylumaCam','title'),self.status)
+        row(root,mark,label('VeylumaCam','title'),self.status)
+        vey = panel('Vey','Veil · Background','#79e6c6')
+        luma = panel('Luma','Light & framing','#ffce91')
+        cam = panel('Cam','Camera & output','#8ebffd')
         self.devices = [d for d in QMediaDevices.videoInputs() if 'veylumacam' not in d.description().lower()]
         self.source = combo([d.description() for d in self.devices]+['Test pattern'])
         self.res = combo(['1280 × 720','1920 × 1080','640 × 360'])
@@ -169,18 +187,24 @@ class Studio(QWidget):
         self.go = QPushButton('Start')
         self.go.setObjectName('go')
         self.go.clicked.connect(self.toggle)
-        row(left,self.source,self.res,self.rate,self.go)
+        self.source.setMinimumWidth(90)
+        self.source.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
+        self.go.setMinimumWidth(75)
+        row(cam,self.source,self.go)
+        row(cam,self.res,self.rate)
         self.view = QLabel('Choose a source and click Start')
         self.view.setAlignment(Qt.AlignCenter)
         self.view.setStyleSheet('background:#080e18;color:#93aac6;border-radius:12px')
         self.view.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Ignored)
-        left.addWidget(self.view,1)
+        root.addWidget(self.view,1)
+        root.addLayout(controls)
         self.backend = combo(['Automatic','Discord · V4L2','PipeWire'])
         if sys.platform == 'linux':
-            row(left,label('Camera output'),self.backend)
+            row(cam,label('Output'),self.backend)
             tip = QLabel('For Discord, choose V4L2 and start virtual output before opening Discord.')
             tip.setStyleSheet('color:#99abc3;font-size:12px')
-            left.addWidget(tip)
+            tip.setWordWrap(True)
+            cam.addWidget(tip)
         self.live = QPushButton('Virtual camera')
         self.rec = QPushButton('Record MP4')
         for button in (self.live,self.rec):
@@ -190,7 +214,8 @@ class Studio(QWidget):
         self.kbps.setRange(250,50000)
         self.kbps.setValue(5000)
         self.kbps.setSuffix(' kbit/s')
-        row(left,self.live,label('MP4'),self.kbps,self.rec)
+        cam.addWidget(self.live)
+        row(cam,self.kbps,self.rec)
         self.sliders = {}
         def slider(key,name,low,high,start):
             w = QSlider(Qt.Horizontal)
@@ -199,32 +224,34 @@ class Studio(QWidget):
             value = QLabel(str(start))
             value.setFixedWidth(36)
             w.valueChanged.connect(lambda n:value.setText(str(n)))
-            row(right,QLabel(name),w,value)
+            title = QLabel(name)
+            title.setFixedWidth(105)
+            value.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
+            target = vey if key in ('strength','blur') else luma
+            row(target,title,w,value)
             self.sliders[key] = w
-        right.addWidget(label('01    LIGHT'))
         slider('brightness','Brightness',-100,100,0)
         slider('contrast','Contrast',0,200,100)
-        right.addWidget(label('02    FRAMING'))
         slider('zoom','Zoom %',100,400,100)
         slider('x','Horizontal',0,100,50)
         slider('y','Vertical',0,100,50)
         self.mirror = QCheckBox('Mirror horizontally')
-        right.addWidget(self.mirror)
-        right.addWidget(label('03    BACKGROUND'))
+        reset = QPushButton('Reset image')
+        reset.setToolTip('Reset background, light, framing and mirror settings')
+        row(luma,self.mirror,reset)
         self.mode = combo(['Original','Blur','Image, GIF or video'])
-        right.addWidget(self.mode)
+        vey.addWidget(self.mode)
         slider('strength','Cutout %',0,100,50)
         self.sliders['strength'].setToolTip('Higher removes more background and accessories. Lower restores hair and fine edges.')
         slider('blur','Blur strength',1,60,20)
         self.file = QPushButton('Choose media…')
-        right.addWidget(self.file)
+        self.file.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
+        vey.addWidget(self.file)
         info = QLabel('Background effects work offline. Frames are processed locally.'
                       if getattr(sys,'frozen',False) else 'Source builds download the model once. Frames are processed locally.')
         info.setWordWrap(True)
         info.setStyleSheet('color:#99abc3;font-size:12px')
-        right.addWidget(info)
-        reset = QPushButton('Reset image')
-        right.addWidget(reset)
+        vey.addWidget(info)
         self.path = self.dest = ''
         self.worker = self.cam = None
         self.timer = QTimer(self)
@@ -245,7 +272,7 @@ class Studio(QWidget):
         self.sync()
 
     def reset(self):
-        for key,val in zip(self.sliders,[0,100,100,50,50,50,20]):
+        for key,val in dict(brightness=0,contrast=100,zoom=100,x=50,y=50,strength=50,blur=20).items():
             self.sliders[key].setValue(val)
         self.mode.setCurrentIndex(0)
         self.mirror.setChecked(False)

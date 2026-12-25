@@ -16,6 +16,12 @@ Adjust your webcam feed once and use it in a video call, a stream or a local rec
 
 ![VeylumaCam running on Linux with the built-in test pattern, framing controls and background options](docs/studio.png)
 
+The controls follow the name from left to right.
+
+| Vey · Background | Luma · Image settings | Cam · Input and output |
+| --- | --- | --- |
+| Choose a background, refine the person cutout and adjust blur. | Set brightness, contrast, zoom, framing and mirroring. | Choose a webcam, resolution, frame rate, output and recording bitrate. |
+
 ## How the video reaches your call
 
 ```mermaid
@@ -114,7 +120,7 @@ Frame rate depends on your camera and CPU. Try 360p if the preview stutters. Sel
 | Platform | Verified in CI | Still to check |
 | --- | --- | --- |
 | Windows x64 | FFmpeg captured the expected test color through the registered DirectShow camera. | Compatibility with individual calling apps. |
-| Linux x86-64 | PipeWire listed VeylumaCam as a video source. | Receiving frames in a real client. |
+| Linux x86-64 | PipeWire listed the source. [FFmpeg received a V4L2 test frame](https://github.com/geecrumb/VeylumaCam/actions/runs/51787047606/job/160099489491) through a real loopback device. | Discord on CachyOS. |
 | macOS arm64 | The Core Media IO extension and bridge compiled. | Signed activation and live video delivery. |
 
 Physical camera capture and live segmentation of multiple people still need hands-on testing.
