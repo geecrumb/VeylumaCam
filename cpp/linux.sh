@@ -33,7 +33,7 @@ LD_LIBRARY_PATH="$PWD/$d/lib" ldd "$d/plugins/multimedia/libffmpegmediaplugin.so
 if grep -q "not found" linked.txt; then exit 1; fi
 curl -fsSL --retry 3 https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o tool
 chmod +x tool
-target=packages/VeylumaCam-0.3.0-Linux-x86_64.AppImage
+target=packages/VeylumaCam-0.3.1-Linux-x86_64.AppImage
 ARCH=x86_64 ./tool --appimage-extract-and-run "$d" "$target"
 env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH QT_QPA_PLATFORM=offscreen timeout 60 "$target" --appimage-extract-and-run --smoke-test
 env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH QT_QPA_PLATFORM=offscreen timeout 60 "$target" --appimage-extract-and-run --test-record "$PWD/test.mp4"

@@ -43,9 +43,9 @@ VeylumaCam now runs as a native C++ desktop app. Offline background effects and 
 
 | Platform | Package | Setup |
 | --- | --- | --- |
-| Windows x64 | [Setup.exe](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.0/VeylumaCam-0.3.0-Windows-x64-Setup.exe) | Close camera apps and approve the installer. It registers the 64-bit DirectShow camera. |
-| Linux x86-64 | [AppImage](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.0/VeylumaCam-0.3.0-Linux-x86_64.AppImage) | Mark the file executable in Properties, then open it. Use PipeWire with compatible apps. |
-| macOS Apple silicon | [Disk image](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.0/VeylumaCam-0.3.0-macOS-arm64.dmg) | Drag the app into Applications and grant camera access. **Preview and MP4 recording only.** Virtual camera output requires a signed Apple extension. |
+| Windows x64 | [Setup.exe](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.1/VeylumaCam-0.3.1-Windows-x64-Setup.exe) | Close camera apps and approve the installer. It registers the 64-bit DirectShow camera. |
+| Linux x86-64 | [AppImage](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.1/VeylumaCam-0.3.1-Linux-x86_64.AppImage) | Mark the file executable in Properties, then open it. Use PipeWire with compatible apps. |
+| macOS Apple silicon | [Disk image](https://github.com/geecrumb/VeylumaCam/releases/download/v0.3.1/VeylumaCam-0.3.1-macOS-arm64.dmg) | Drag the app into Applications and grant camera access. **Preview and MP4 recording only.** Virtual camera output requires a signed Apple extension. |
 
 These packages have no verified publisher signature or Apple notarization. Windows or macOS may warn or block installation. SHA-256 checksums accompany the release.
 
@@ -56,26 +56,16 @@ These packages have no verified publisher signature or Apple notarization. Windo
 3. Under **Luma**, adjust brightness, contrast, zoom and framing.
 4. On Windows or Linux, enable **Virtual camera** before opening the receiving app. Choose **VeylumaCam** as its camera. Select your microphone separately.
 
-For Discord on Linux, [set up V4L2](https://github.com/geecrumb/VeylumaCam#discord-on-linux), choose **Discord · V4L2** and start output before reopening Discord. The loopback kernel module must match the running kernel.
+**Discord on Linux** — Click **Start → Share window**. In Discord, share the **VeylumaCam Live** application window. This uses screen sharing, so you can leave Virtual camera off. No driver installation is required.
 
 MP4 recordings are silent. The bitrate control applies to recordings. Calling apps control network bitrate. All effects run locally. Keep confidential surroundings out of view because segmentation can miss fine edges.
 
 ## Discord on Linux
 
-**Automatic** prefers a dedicated V4L2 device named **VeylumaCam** and otherwise uses PipeWire. **Discord · V4L2** requires that device and reports a setup error if it is missing. **PipeWire** keeps the original output available.
+The single x86-64 AppImage includes the offline model. If FUSE is unavailable, run `./VeylumaCam-0.3.1-Linux-x86_64.AppImage --appimage-extract-and-run` after marking it executable.
 
-For the standard CachyOS kernel, install the matching headers and loopback module. If you use a different kernel, choose its headers instead. Check the kernel with `uname -r`. After a kernel upgrade, reboot before loading the module.
-
-```sh
-sudo pacman -S --needed linux-cachyos-headers v4l2loopback-dkms
-sudo modprobe v4l2loopback exclusive_caps=1 card_label=VeylumaCam
-```
-
-These module options apply on first load. If the module is already in use, avoid unloading it during calls. For persistent setup, add `options v4l2loopback exclusive_caps=1 card_label=VeylumaCam` to your modprobe configuration and load the module on boot. See the [Arch guide](https://wiki.archlinux.org/title/V4l2loopback) for other kernels and existing devices.
-
-1. Quit Discord completely, including its tray process.
-2. Select your real camera in VeylumaCam and click **Start**. Choose **Discord · V4L2**, then enable **Virtual camera**.
-3. Check that the status shows a path such as `/dev/video2`. Open Discord and choose **VeylumaCam** under **Voice & Video**. With exclusive capabilities the device becomes a capture source only after the producer starts.
+- **Window sharing** works with apps that accept individual windows. Keep **VeylumaCam Live** open and unminimized. Share only that window so your controls and desktop stay private.
+- **Virtual camera** publishes to PipeWire on compatible desktops. Automatic prefers an existing VeylumaCam V4L2 device when available. Apps that only enumerate /dev/video devices need a loopback device for camera selection. The AppImage never installs kernel modules.
 
 ### Fine-tune the cutout
 

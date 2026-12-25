@@ -56,7 +56,7 @@ public:
 #ifdef Q_OS_LINUX
         QString path=loopback();
         if(backend==1 || (!backend && !path.isEmpty())){
-            if(path.isEmpty()) return "No VeylumaCam V4L2 device. Open Camera setup for Linux instructions.";
+            if(path.isEmpty()) return "No VeylumaCam V4L2 device. Choose PipeWire or use Share window.";
             fd=::open(path.toLocal8Bit(),O_RDWR|O_NONBLOCK|O_CLOEXEC);
             if(fd<0) return path+": "+QString::fromLocal8Bit(strerror(errno));
             v4l2_capability cap{};

@@ -23,6 +23,52 @@ inline QImage fit(const QImage &src,QSize size,int zoom=100,int x=50,int y=50) {
                     .convertToFormat(QImage::Format_RGB32);
 }
 
+// Three separable box filters approximate a Gaussian. Transpose each pass
+// so both sliding windows read contiguous pixels, independent of radius.
+inline QImage blurPass(const QImage &src,int radius) {
+    QImage dst(src.height(),src.width(),QImage::Format_RGB32);
+    const int n=radius*2+1;
+    auto out=reinterpret_cast<QRgb*>(dst.bits());
+    for(int y=0;y<src.height();++y){
+        auto row=reinterpret_cast<const QRgb*>(src.constScanLine(y));
+        int r=0,g=0,b=0;
+        auto add=[&](int x,int sign){
+            QRgb v=row[std::clamp(x,0,src.width()-1)];
+            r+=sign*qRed(v);g+=sign*qGreen(v);b+=sign*qBlue(v);
+        };
+        for(int i=-radius;i<=radius;++i) add(i,1);
+        for(int x=0;x<src.width();++x){
+            out[x*src.height()+y]=qRgb((r+radius)/n,(g+radius)/n,(b+radius)/n);
+            add(x-radius,-1);add(x+radius+1,1);
+        }
+    }
+    return dst;
+}
+
+inline QImage softFocus(const QImage &im,int strength){
+    int scale=strength>=12 ? 4 : strength>=5 ? 2 : 1;
+    QImage work=im.scaled(im.size()/scale,Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
+                  .convertToFormat(QImage::Format_RGB32);
+    for(int i=0;i<3;++i){
+        int radius=std::max(1,(3*strength+i*scale)/(3*scale));
+        work=blurPass(blurPass(work,radius),radius);
+    }
+    return work.scaled(im.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
+               .convertToFormat(QImage::Format_RGB32);
+}
+
+// Softmax weights in model order. Favor ambiguous arms and clothing,
+// while allowing a stricter cut to suppress accessories and furniture.
+inline uchar personAlpha(const float *p,float sum,float t){
+    float body=p[2]+p[4];
+    float boost=1.6f*(1-std::abs(t))*body;
+    float fg=(p[1]+body+p[3]+boost+(1-std::max(0.f,t))*p[5])/(sum+boost);
+    float center=.44f+(t<0?.33f:.45f)*t;
+    float width=.48f-.32f*std::abs(t);
+    float u=std::clamp((fg-center)/width+.5f,0.f,1.f);
+    return uchar(255*u*u*(3-2*u)+.5f);
+}
+
 class Effects {
 #ifndef PREVIEW_ONLY
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING,"VeylumaCam"};
@@ -56,13 +102,12 @@ class Effects {
         if(result[0].GetTensorTypeAndShapeInfo().GetShape()!=std::vector<int64_t>({1,256,256,6}))
             throw std::runtime_error("Unexpected segmentation output");
         auto p=result[0].GetTensorData<float>();
-        float t=(cut-50)/50.f, center=.5f+.39f*t, width=.7f-.54f*std::abs(t);
+        float t=(cut-50)/50.f;
         auto a=alpha.bits();
         for(int i=0;i<256*256;i++,p+=6) {
             float peak=*std::max_element(p,p+6), sum=0, prob[6];
             for(int j=0;j<6;j++) sum+=(prob[j]=std::exp(p[j]-peak));
-            float fg=1-(prob[0]+std::max(0.f,t)*prob[5])/sum;
-            a[i]=uchar(std::clamp((fg-center)/width+.5f,0.f,1.f)*255+.5f);
+            a[i]=personAlpha(prob,sum,t);
         }
 #endif
         return alpha.scaled(src.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
@@ -87,10 +132,7 @@ public:
         auto alpha=mask(im,s.cut);
         QImage bg;
         if(s.mode==2 && !s.backdrop.isNull()) bg=fit(s.backdrop,s.size);
-        else {
-            auto reduced=im.scaled(s.size/(1.+s.blur*.8),Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
-            bg=reduced.scaled(s.size,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB32);
-        }
+        else bg=softFocus(im,s.blur);
         if(bg.isNull()) throw std::runtime_error("Could not prepare background");
         for(int y=0;y<im.height();y++){
             auto row=im.scanLine(y);

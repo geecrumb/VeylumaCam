@@ -18,6 +18,21 @@ static QImage pattern(QSize s) {
     return im;
 }
 
+class CleanFeed : public QWidget {
+public:
+    QImage frame;
+    CleanFeed(){setWindowTitle("VeylumaCam Live");resize(960,540);}
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.fillRect(rect(),Qt::black);
+        if(frame.isNull()) return;
+        QRect target(QPoint(),frame.size().scaled(size(),Qt::KeepAspectRatio));
+        target.moveCenter(rect().center());
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
+        p.drawImage(target,frame);
+    }
+};
+
 class Studio : public QWidget {
     Effects engine;
     QFutureWatcher<QImage> pending;
@@ -32,6 +47,8 @@ class Studio : public QWidget {
     std::unique_ptr<QCamera> camera;
     QTimer tick;
     QElapsedTimer clock;
+    CleanFeed cleanWindow;
+    QPushButton *share=nullptr;
     QImage latest,last;
     int fps=30;
     bool running=false, closing=false;
@@ -93,6 +110,7 @@ class Studio : public QWidget {
         for(auto w:{source,res,rate}) w->setEnabled(!running);
         go->setText(running?"Stop":"Start");
         live->setEnabled(running);
+        if(share) share->setEnabled(running);
         record->setEnabled(running);
         backend->setEnabled(!live->isChecked());
         kbps->setEnabled(recorder.recorderState()==QMediaRecorder::StoppedState);
@@ -131,6 +149,7 @@ class Studio : public QWidget {
         mode->setCurrentIndex(2);setMode(2);
     }
     void stop(){
+        cleanWindow.frame={};cleanWindow.close();
         running=false;++generation;tick.stop();
         if(camera){camera->stop();capture.setCamera(nullptr);camera.reset();}
         live->setChecked(false);output.close();
@@ -184,6 +203,7 @@ class Studio : public QWidget {
         if(!running||submitted!=generation) return;
         last=pending.result();
         if(last.isNull()){stop();error("Frame processing failed. Check the installed model and media.");return;}
+        if(cleanWindow.isVisible()){cleanWindow.frame=last;cleanWindow.update();}
         display();
         if(!output.label.isEmpty() && !output.send(last)){
             live->setChecked(false);error("Camera disconnected. Start virtual output again.");
@@ -273,18 +293,12 @@ public:
         for(int w:{1280,1920,640}){int h=w*9/16;res->addItem(QString("%1 × %2").arg(w).arg(h),QSize(w,h));}
         for(int n:{30,25,15}) rate->addItem(QString::number(n)+" FPS",n);
         row(cam,res,rate);
-        backend->addItems({"Automatic","Discord · V4L2","PipeWire"});
+        backend->addItems({"Automatic","V4L2","PipeWire"});
 #ifdef Q_OS_LINUX
-        auto help=new QPushButton("Camera setup");
-        row(cam,backend,help);
-        connect(help,&QPushButton::clicked,this,[this]{
-            QMessageBox box(this);box.setWindowTitle("Linux camera setup");
-            box.setText("Automatic uses a VeylumaCam loopback device when available, otherwise PipeWire. For Discord, install v4l2loopback and matching kernel headers, then load the module before opening Discord.");
-            box.setInformativeText("sudo modprobe v4l2loopback exclusive_caps=1 card_label=VeylumaCam");
-            box.setTextInteractionFlags(Qt::TextSelectableByMouse);
-            auto guide=box.addButton("Open guide",QMessageBox::ActionRole);
-            box.addButton(QMessageBox::Close);box.exec();
-            if(box.clickedButton()==guide) QDesktopServices::openUrl(QUrl("https://github.com/geecrumb/VeylumaCam#discord-on-linux"));
+        share=new QPushButton("Share window");
+        row(cam,backend,share);
+        connect(share,&QPushButton::clicked,this,[this]{
+            cleanWindow.frame=last;cleanWindow.showNormal();cleanWindow.raise();cleanWindow.update();
         });
 #else
         backend->setParent(this);backend->hide();
@@ -296,7 +310,7 @@ public:
             live->hide();tip->setText("Preview and recording only. Camera output needs a signed extension.");
         }
 #elif defined(Q_OS_LINUX)
-        tip->setText("For Discord, start V4L2 output before opening the call.");
+        tip->setText("Discord: click Share window, then share VeylumaCam Live in your call.");
 #else
         tip->setText("Select VeylumaCam in your calling app after starting output.");
 #endif
@@ -373,11 +387,21 @@ public:
         QTimer::singleShot(12000,this,[]{QCoreApplication::exit(7);});
     }
     void smoke(){
+        QImage edge(128,64,QImage::Format_RGB32);edge.fill(Qt::black);
+        {QPainter p(&edge);p.fillRect(64,0,64,64,Qt::white);}
+        auto soft=softFocus(edge,8);
+        QSet<int> tones;
+        for(int x=0;x<128;x++) tones.insert(qRed(soft.pixel(x,32)));
+        float shirt[]={.6f,0,0,0,.4f,0},arm[]={.6f,0,.4f,0,0,0};
+        if(tones.size()<20 || personAlpha(shirt,1,0)<210 || personAlpha(arm,1,0)<210 ||
+           personAlpha(shirt,1,1)>10){QCoreApplication::exit(11);return;}
         demo();
+        if(share) share->click();
         mode->setCurrentIndex(1);
         QTimer::singleShot(25000,this,[]{QCoreApplication::exit(5);});
         connect(&pending,&QFutureWatcher<QImage>::finished,this,[this]{
             if(last.isNull()){QCoreApplication::exit(6);return;}
+            if(share && (!cleanWindow.isVisible() || cleanWindow.frame!=last)){QCoreApplication::exit(12);return;}
             if(settings.mode==1){
                 settings.backdrop=QImage(320,180,QImage::Format_RGB32);
                 settings.backdrop.fill(QColor(250,15,164));mode->setCurrentIndex(2);
@@ -391,7 +415,7 @@ public:
 
 int main(int argc,char **argv){
     QApplication app(argc,argv);
-    app.setApplicationName("VeylumaCam");app.setApplicationVersion("0.3.0");
+    app.setApplicationName("VeylumaCam");app.setApplicationVersion("0.3.1");
     auto args=app.arguments();
     if(args.contains("--test-camera")){
         Output o;
