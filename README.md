@@ -2,6 +2,12 @@
 
 **VeylumaCam was created with ChatGPT Astra.**
 
+![Vey, Luma and Cam represented by a veil, a brightness dial and a camera](docs/name.svg)
+
+**Vey** echoes *veil*, a nod to hiding your background. **Luma** is the brightness component of a video signal. **Cam** is short for *camera*.
+
+## What it does
+
 Adjust your webcam feed once and use it in a video call, a stream or a local recording. Check the framing and background in the preview before switching on the virtual camera.
 
 **0.1 prototype** · Python and Qt 6 · Targets Windows, macOS and Linux
@@ -53,21 +59,22 @@ python3.11 -m venv .venv
 
 ## Set up the virtual camera
 
-You can preview and record without installing a virtual camera.
+VeylumaCam uses its own camera components. OBS is not required. Camera output is experimental. Preview and recording work independently.
 
-| Platform | Setup |
+| Platform | Camera setup |
 | --- | --- |
-| Windows | Install [OBS Studio](https://obsproject.com/) with its virtual camera. |
-| macOS | Install OBS Studio 30 or later. Start the virtual camera in OBS once, approve the system extension if prompted, then stop the camera in OBS. Grant camera access to the application launching VeylumaCam. |
-| Linux | Install [v4l2loopback](https://github.com/v4l2loopback/v4l2loopback) for your running kernel. If the module is not loaded, run `sudo modprobe v4l2loopback exclusive_caps=1 card_label=VeylumaCam`. |
+| Windows x64 | The package includes a DirectShow filter. From the extracted folder, run `./CameraSetup.ps1 Install` in an elevated 64-bit PowerShell session. Close camera apps before installation or removal. Use `./CameraSetup.ps1 Remove` to unregister it. Supports 64-bit DirectShow clients at 720p and 30 fps. |
+| Linux x86-64 | Use a running PipeWire session. The bundled helper publishes a video source while output is enabled. V4L2-only clients cannot see it. For a source checkout, install the PipeWire development headers and run `gcc -O2 native/linux.c -o veylumacam-pw $(pkg-config --cflags --libs libpipewire-0.3)`. |
+| macOS Apple silicon | Preview and recording only in the unsigned test distribution. Virtual output requires a signed camera extension. |
 
-1. Select your physical webcam or **Test pattern**. Start with 720p at 25 fps and click **Start**.
-2. Zoom in before moving the horizontal and vertical sliders. Use **Choose media** to load a local background.
-3. Check the preview and click **Virtual camera**. On Windows and macOS, leave the OBS virtual camera output switched off in OBS while VeylumaCam uses it.
-4. In your calling app, select the device shown above the preview, such as **OBS Virtual Camera**. On Linux you may need to reopen the calling app.
-5. To save a copy, set the bitrate, click **Record MP4** and choose a new filename. Click **Stop recording** to finalize the file.
+1. Select the physical webcam or **Test pattern** and click **Start**.
+2. Zoom in to adjust framing. Click **Choose media** to load a local background.
+3. Check the preview, enable **Virtual camera** and select **VeylumaCam** in a compatible calling app.
+4. To save a copy, set the bitrate, click **Record MP4** and choose a new filename. Click **Stop recording** to finalize the file.
 
-See the [pyvirtualcam setup notes](https://github.com/letmaik/pyvirtualcam#supported-virtual-cameras) for platform-specific details.
+## Test builds
+
+Open [Desktop test clients](https://github.com/geecrumb/VeylumaCam/actions/workflows/desktop.yml), select a run and scroll to **Artifacts**. Sign in to GitHub to download. Extract the complete Windows or macOS ZIP before launching. On Linux, mark the AppImage executable with `chmod +x VeylumaCam-Linux-x86_64.AppImage`. These are development builds without publisher signatures. Artifacts expire after 30 days.
 
 ## Privacy and limitations
 
@@ -84,7 +91,3 @@ Run the tests from the activated virtual environment.
 ```sh
 python -m unittest -v
 ```
-
-## The name
-
-*Vey* echoes *veil*, a reference to hiding the background. *Luma* is the brightness component of a video signal. *Cam* stands for camera.
