@@ -32,7 +32,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libva-drm2 libva2 libpipewire-0.3-dev pipewire-bin pipewire libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libpulse0 libopengl0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0
+          sudo apt-get install -y libgles2 libva-drm2 libva2 libpipewire-0.3-dev pipewire-bin pipewire libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libpulse0 libopengl0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0
           curl -fL --retry 3 https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o appimagetool
           chmod +x appimagetool
           gcc -Wall -O2 native/linux.c -o veylumacam-pw $(pkg-config --cflags --libs libpipewire-0.3)

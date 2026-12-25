@@ -55,18 +55,16 @@ def main():
         smoke(bundle / "Contents/MacOS/VeylumaCam")
         run("ditto", "-c", "-k", "--keepParent", bundle, output / "VeylumaCam-macOS-arm64.zip")
     else:
-        # MediaPipe loads this library by exact filename via ctypes. PyInstaller
-        # can classify the .so as a CPython extension and rename it.
-        import importlib.util
-        mp_root = Path(importlib.util.find_spec("mediapipe").origin).parent
-        lib = Path("tasks/c/libmediapipe.so")
-        dest = folder / "_internal/mediapipe" / lib
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        print("MediaPipe library before staging:",list(dest.parent.glob("*.so*")),flush=True)
-        if dest.is_symlink():
-            dest.unlink()
-        shutil.copy2(mp_root / lib, dest)
-        run("ldd", dest, env=dict(os.environ, LD_LIBRARY_PATH=str((folder/"_internal").resolve())))
+        # Ship the GLVND GLES dispatcher. GPU drivers stay on the host.
+        internal = folder / "_internal"
+        gles = internal / "libGLESv2.so.2"
+        if not gles.exists():
+            shutil.copy2("/usr/lib/x86_64-linux-gnu/libGLESv2.so.2", gles)
+        deps = subprocess.check_output(
+            ["ldd", internal / "mediapipe/tasks/c/libmediapipe.so"],
+            env=dict(os.environ, LD_LIBRARY_PATH=str(internal.resolve())), text=True)
+        if "not found" in deps:
+            raise RuntimeError("Missing MediaPipe dependencies: " + deps)
         shutil.copy2("veylumacam-pw",folder)
         folder.joinpath("AppRun").symlink_to("VeylumaCam")
         folder.joinpath("veyluma.desktop").write_text(
