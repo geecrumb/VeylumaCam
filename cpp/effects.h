@@ -12,6 +12,7 @@ struct Settings {
     QSize size{1280,720};
     int light=0, contrast=100, zoom=100, x=50, y=50, mode=0, cut=50, blur=20;
     int inspection=0;
+    bool portrait=true;
     bool mirror=false;
     QImage backdrop,room,paint;
     BodyPaint moving;
@@ -180,14 +181,14 @@ class Matte {
     quint64 sessionId=0;
     qint64 roomKey=0;
     int cut=-1,zoom=0,x=0,y=0;
-    bool mirror=false;
+    bool mirror=false,portrait=false;
 public:
     void reset(){scores={};inside={};previous={};}
     void process(QImage &alpha,const QImage &rgb,const Settings &s){
         const bool same=!scores.isNull() && scores.size()==alpha.size() &&
-            sessionId==s.sessionId && cut==s.cut && roomKey==s.room.cacheKey() &&
+            sessionId==s.sessionId && portrait==s.portrait && cut==s.cut && roomKey==s.room.cacheKey() &&
             zoom==s.zoom && x==s.x && y==s.y && mirror==s.mirror;
-        sessionId=s.sessionId;cut=s.cut;roomKey=s.room.cacheKey();
+        sessionId=s.sessionId;portrait=s.portrait;cut=s.cut;roomKey=s.room.cacheKey();
         zoom=s.zoom;x=s.x;y=s.y;mirror=s.mirror;
         QImage current(alpha.size(),QImage::Format_Grayscale8);
         for(int j=0;j<alpha.height();++j){
@@ -248,26 +249,19 @@ class Effects {
     Pose pose;
 #ifndef PREVIEW_ONLY
     Ort::Env env{ORT_LOGGING_LEVEL_WARNING,"VeylumaCam"};
-    std::unique_ptr<Ort::Session> session;
-#endif
-    QImage mask(const QImage &src,int cut,QImage &regions,const Settings &roomSettings,const QImage &raw) {
-        auto small=src.scaled(256,256,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB888);
-        QImage alpha(256,256,QImage::Format_Grayscale8);
-        QImage head(alpha.size(),QImage::Format_Grayscale8);
-        head.fill(0);auto labels=head.bits();
-#ifdef PREVIEW_ONLY
-        Q_UNUSED(src)
-        Q_UNUSED(cut)
-        alpha.fill(0);if(!regions.isNull()) regions.fill(regionColor(0));
-#else
-        if(!session) {
-            QFile model(":/model.onnx");
-            if(!model.open(QIODevice::ReadOnly)) throw std::runtime_error("Missing segmentation model");
-            auto data=model.readAll();
-            Ort::SessionOptions options;
-            options.SetIntraOpNumThreads(std::clamp(QThread::idealThreadCount()/2,1,4));
-            session=std::make_unique<Ort::Session>(env,data.constData(),size_t(data.size()),options);
-        }
+    std::unique_ptr<Ort::Session> session,portraitSession;
+    void openModel(std::unique_ptr<Ort::Session> &target,const char *path){
+        if(target) return;
+        QFile model(QString::fromLatin1(path));
+        if(!model.open(QIODevice::ReadOnly)) throw std::runtime_error("Missing segmentation model");
+        const auto data=model.readAll();
+        Ort::SessionOptions options;
+        options.SetIntraOpNumThreads(std::clamp(QThread::idealThreadCount()/2,1,4));
+        options.AddConfigEntry("session.intra_op.allow_spinning","0");
+        target=std::make_unique<Ort::Session>(env,data.constData(),size_t(data.size()),options);
+    }
+    void classify(const QImage &small,int cut,QImage &head,QImage &regions,QImage &alpha){
+        openModel(session,":/model.onnx");
         std::vector<float> input(256*256*3);
         for(size_t i=0;i<input.size();i++) input[i]=small.constBits()[i]/255.f;
         int64_t dims[]={1,256,256,3};
@@ -282,6 +276,7 @@ class Effects {
         auto p=result[0].GetTensorData<float>();
         float t=(cut-50)/50.f;
         auto a=alpha.bits();
+        auto labels=head.bits();
         for(int i=0;i<256*256;i++,p+=6) {
             float peak=*std::max_element(p,p+6), sum=0, prob[6];
             for(int j=0;j<6;j++) sum+=(prob[j]=std::exp(p[j]-peak));
@@ -291,6 +286,59 @@ class Effects {
             if(!regions.isNull()) regions.setPixel(i%256,i/256,regionColor(category));
             a[i]=personAlpha(prob,sum,t);
         }
+    }
+
+    // PP-HumanSeg uses planar RGB [-1,1] and two probability maps.
+    QImage portraitMask(const QImage &src,int cut){
+        openModel(portraitSession,":/portrait.onnx");
+        constexpr int side=192,n=side*side;
+        auto rgb=src.scaled(side,side,Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
+                    .convertToFormat(QImage::Format_RGB888);
+        std::vector<float> input(3*n);
+        auto pixels=rgb.constBits();
+        for(int i=0;i<n;++i) for(int c=0;c<3;++c)
+            input[c*n+i]=pixels[3*i+c]/127.5f-1.f;
+        int64_t dims[]={1,3,side,side};
+        auto mem=Ort::MemoryInfo::CreateCpu(OrtArenaAllocator,OrtMemTypeDefault);
+        auto tensor=Ort::Value::CreateTensor<float>(mem,input.data(),input.size(),dims,4);
+        Ort::AllocatorWithDefaultOptions allocator;
+        auto in=portraitSession->GetInputNameAllocated(0,allocator);
+        auto out=portraitSession->GetOutputNameAllocated(0,allocator);
+        const char *names[]={in.get(),out.get()};
+        auto result=portraitSession->Run(Ort::RunOptions{nullptr},names,&tensor,1,names+1,1);
+        if(result[0].GetTensorTypeAndShapeInfo().GetShape()!=std::vector<int64_t>({1,2,side,side}))
+            throw std::runtime_error("Unexpected portrait output shape");
+        const float *p=result[0].GetTensorData<float>();
+        QImage confidence(side,side,QImage::Format_Grayscale8);
+        auto a=confidence.bits();
+        const float center=.46f+(cut-50)*.006f;
+        for(int i=0;i<n;++i){
+            float fg=p[n+i];
+            if(!std::isfinite(fg) || std::abs(p[i]+fg-1.f)>.01f)
+                throw std::runtime_error("Invalid portrait confidence");
+            float u=std::clamp((fg-center)/.32f+.5f,0.f,1.f);
+            a[i]=uchar(255*u*u*(3-2*u)+.5f);
+        }
+        return confidence.scaled(256,256,Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
+                         .convertToFormat(QImage::Format_Grayscale8);
+    }
+#endif
+    QImage mask(const QImage &src,int cut,QImage &regions,const Settings &roomSettings,const QImage &raw) {
+        auto small=src.scaled(256,256,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB888);
+        QImage alpha(256,256,QImage::Format_Grayscale8);
+        QImage head(alpha.size(),QImage::Format_Grayscale8);
+        head.fill(0);
+#ifdef PREVIEW_ONLY
+        Q_UNUSED(src)
+        Q_UNUSED(cut)
+        alpha.fill(0);if(!regions.isNull()) regions.fill(regionColor(0));
+#else
+        // Keep the head tracker available for drawing and room calibration.
+        // Plain Portrait output only needs one model per frame.
+        if(!roomSettings.portrait || roomSettings.inspection>=1 ||
+           !roomSettings.moving.empty() || !roomSettings.room.isNull())
+            classify(small,cut,head,regions,alpha);
+        if(roomSettings.portrait) alpha=portraitMask(src,cut);
 #endif
         pose=tracker.locate(head,src.size());
         auto delta=refineRoom(alpha,raw,roomSettings,pose);

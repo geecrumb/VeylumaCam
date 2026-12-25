@@ -8,7 +8,7 @@ find_library(ORT_LIB NAMES onnxruntime PATHS "${ORT}/lib" NO_DEFAULT_PATH REQUIR
 qt_add_executable(VeylumaCam WIN32 MACOSX_BUNDLE cpp/main.cpp)
 target_compile_definitions(VeylumaCam PRIVATE VEYLUMACAM_VERSION="${PROJECT_VERSION}")
 set_source_files_properties(docs/logo.png PROPERTIES QT_RESOURCE_ALIAS logo.png)
-qt_add_resources(VeylumaCam bundled BIG_RESOURCES PREFIX "/" FILES docs/logo.png model.onnx OPTIONS -no-compress)
+qt_add_resources(VeylumaCam bundled BIG_RESOURCES PREFIX "/" FILES docs/logo.png model.onnx portrait.onnx OPTIONS -no-compress)
 target_include_directories(VeylumaCam PRIVATE "${ORT}/include")
 target_link_libraries(VeylumaCam PRIVATE Qt6::Widgets Qt6::Multimedia Qt6::Concurrent "${ORT_LIB}")
 if(WIN32)

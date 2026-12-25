@@ -432,7 +432,13 @@ public:
         auto vey=panel("Vey","Veil · Background","#79e6c6");
         auto luma=panel("Luma","Light & framing","#ffce91");
         auto cam=panel("Cam","Camera & output","#8ebffd");
-        mode->addItems({"Original","Blur","Image, GIF or video"});vey->addWidget(mode);
+        mode->addItems({"Original","Blur","Image, GIF or video"});
+        auto engineChoice=new QComboBox;
+        engineChoice->addItems({"Portrait","Classic"});
+        engineChoice->setToolTip("Portrait detects people as a whole. Classic combines hair, face, skin, clothing and accessories.");
+        mode->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+        row(vey,mode,engineChoice);
+        connect(engineChoice,&QComboBox::currentIndexChanged,this,[this](int i){settings.portrait=i==0;});
         auto inspect=new QComboBox;
         inspect->addItems({"Preview: Output","Preview: Cutout mask","Preview: Head & body","Draw on camera"});
         vey->addWidget(inspect);
@@ -534,7 +540,8 @@ public:
         row(cam,kbps,record);
         connect(mode,&QComboBox::currentIndexChanged,this,&Studio::setMode);
         connect(mirror,&QCheckBox::toggled,this,[this](bool on){settings.mirror=on;});
-        connect(reset,&QPushButton::clicked,this,[this]{
+        connect(reset,&QPushButton::clicked,this,[this,engineChoice]{
+            engineChoice->setCurrentIndex(0);
             for(auto pair:defaults)pair.first->setValue(pair.second);
             settings.paint={};settings.moving={};updateTools();brush->setCurrentIndex(0);
             mirror->setChecked(false);mode->setCurrentIndex(0);
@@ -761,6 +768,41 @@ int main(int argc,char **argv){
         effects.apply(scene,s,inspection);
         if(effects.currentPose().valid()) return 43;
         qInfo()<<"Person position, upward movement and departure passed";
+        // Evaluate selected test areas with and without artificial dimming.
+        // These are region checks, not a population-wide accuracy metric.
+        s.inspection=1;s.stability=0;
+        auto coverage=[&](QRect rect){
+            int count=0;
+            for(int y=rect.top();y<=rect.bottom();++y){
+                const uchar *row=inspection.constScanLine(y);
+                for(int x=rect.left();x<=rect.right();++x) count+=row[x]>127;
+            }
+            return count*100.0/(rect.width()*rect.height());
+        };
+        for(bool dark:{false,true}){
+            QImage subject=photo.convertToFormat(QImage::Format_RGB32);
+            if(dark) for(int y=180;y<subject.height();++y){
+                auto row=reinterpret_cast<QRgb*>(subject.scanLine(y));
+                const float f=std::min(1.f,(y-180)/65.f);
+                for(int x=0;x<subject.width();++x){
+                    auto c=row[x];
+                    int gray=6+qGray(c)/9;
+                    row[x]=qRgb(int(qRed(c)*(1-f)+gray*f),int(qGreen(c)*(1-f)+gray*f),
+                                int(qBlue(c)*(1-f)+(gray+3)*f));
+                }
+            }
+            scene.fill(QColor(132,137,141));
+            {QPainter draw(&scene);draw.drawImage(192,0,subject);}
+            for(int cut:{0,50}) for(bool portrait:{false,true}){
+                s.portrait=portrait;s.cut=cut;
+                effects.apply(scene,s,inspection);
+                double face=coverage({395,85,40,44}), chest=coverage({312,260,134,112});
+                double outside=coverage({760,0,120,490});
+                qInfo()<<"Fixture: dark"<<dark<<"cut"<<cut<<"portrait"<<portrait
+                       <<"face"<<face<<"chest"<<chest<<"outside"<<outside;
+                if(portrait && (face<85 || outside>5)) return 44;
+            }
+        }
         return 0;
     }
     if(args.contains("--test-camera")){
