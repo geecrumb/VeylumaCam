@@ -72,6 +72,8 @@ VeylumaCam uses its own camera components. OBS is not required. Camera output is
 3. Check the preview, enable **Virtual camera** and select **VeylumaCam** in a compatible calling app.
 4. To save a copy, set the bitrate, click **Record MP4** and choose a new filename. Click **Stop recording** to finalize the file.
 
+For a Windows source build, install CMake and Visual Studio with Desktop development with C++. Run `cmake -S native -B win-build -A x64` and `cmake --build win-build --config Release`. Copy `native/CameraSetup.ps1` next to the DLL in `win-build/Release` before running the installation step above.
+
 ## Test builds
 
 Open [Desktop test clients](https://github.com/geecrumb/VeylumaCam/actions/workflows/desktop.yml), select a run and scroll to **Artifacts**. Sign in to GitHub to download. Extract the complete Windows or macOS ZIP before launching. On Linux, mark the AppImage executable with `chmod +x VeylumaCam-Linux-x86_64.AppImage`. These are development builds without publisher signatures. Artifacts expire after 30 days.
@@ -84,7 +86,15 @@ Frame rate depends on your camera and CPU. Try 360p if the preview stutters. Sel
 
 ## Test coverage
 
-The Linux preview has been tested with the built-in pattern. Five tests cover framing and light, blur, compositing two synthetic foreground regions, GIF playback and MP4 recording and decoding. Physical webcam capture, live person segmentation, virtual camera output and operation on Windows and macOS still need verification.
+[Build 3](https://github.com/geecrumb/VeylumaCam/actions/runs/51782573025) exercised the packaged preview on all three platforms. Five media tests cover framing, light, blur, compositing two synthetic foreground regions, GIF playback and MP4 encoding and decoding.
+
+| Platform | Verified in CI | Still to check |
+| --- | --- | --- |
+| Windows x64 | FFmpeg captured the expected test color through the registered DirectShow camera. | Compatibility with individual calling apps. |
+| Linux x86-64 | PipeWire listed VeylumaCam as a video source. | Receiving frames in a real client. |
+| macOS arm64 | The Core Media IO extension and bridge compiled. | Signed activation and live video delivery. |
+
+Physical camera capture and live segmentation of multiple people still need hands-on testing.
 
 Run the tests from the activated virtual environment.
 
