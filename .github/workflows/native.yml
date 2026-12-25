@@ -1,0 +1,24 @@
+name: Native packages
+on:
+  push:
+    paths: ['.github/workflows/native.yml']
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify native runtime and model inputs
+        run: |
+          set -eu
+          curl -fsSL --retry 2 https://api.github.com/repos/microsoft/onnxruntime/releases/tags/v1.22.0 | jq -r '.assets[].name' | grep -E 'osx|linux-x64|win-x64'
+          for arch in linux-x64 osx-arm64 win-x64; do
+            ext=tgz
+            if [[ "$arch" = win* ]]; then ext=zip; fi
+            curl -fsSL --retry 2 "https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-$arch-1.22.0.$ext" -o "$arch" && sha256sum "$arch"
+          done
+          curl -fsSL --retry 2 'https://huggingface.co/senty-au/selfie_multiclass_256x256-ONNX/resolve/main/onnx/model.onnx' -o model.onnx
+          sha256sum model.onnx
+          pip install onnxruntime==1.22.0
+          python -c "import onnxruntime as rt; s=rt.InferenceSession('model.onnx'); print(s.get_inputs()[0].shape,s.get_outputs()[0].shape)"
