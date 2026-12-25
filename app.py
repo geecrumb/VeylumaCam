@@ -352,4 +352,24 @@ if __name__ == '__main__':
     app = QApplication(sys.argv)
     window = Studio()
     window.show()
+    if '--smoke-test' in sys.argv:
+        import os
+        import mediapipe
+        import pyvirtualcam
+        from studio import ffmpeg
+        import subprocess
+        subprocess.run([ffmpeg(), '-version'], check=True, stdout=subprocess.DEVNULL)
+        window.source.setCurrentIndex(window.source.count()-1)
+        window.toggle()
+
+        def verify_preview():
+            pix = window.view.pixmap()
+            if pix is None or pix.isNull():
+                QTimer.singleShot(100,verify_preview)
+                return
+            Path(os.environ['VEYLUMA_CHECK']).write_text('preview ok')
+            window.close()
+
+        QTimer.singleShot(100,verify_preview)
+        QTimer.singleShot(30000,window.close)
     sys.exit(app.exec())

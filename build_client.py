@@ -1,0 +1,60 @@
+"""Package a desktop test build on its target platform."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+def run(*args, **kwargs):
+    subprocess.run(args, check=True, **kwargs)
+
+
+def smoke(*cmd):
+    with tempfile.TemporaryDirectory() as temp:
+        result = Path(temp) / "preview.txt"
+        env = dict(os.environ, QT_QPA_PLATFORM="offscreen", VEYLUMA_CHECK=str(result))
+        run(*cmd, "--smoke-test", env=env, timeout=120)
+        if result.read_text() != "preview ok":
+            raise RuntimeError("The packaged preview did not start")
+
+
+def main():
+    run(sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed",
+        "--onedir", "--name", "VeylumaCam", "--collect-all", "mediapipe",
+        "--collect-all", "imageio_ffmpeg", "--collect-all", "pyvirtualcam",
+        "--hidden-import", "PIL.ImageQt", "--exclude-module", "PyQt6",
+        "--exclude-module", "PyQt5", "--osx-bundle-identifier", "com.geecrumb.veylumacam",
+        "app.py")
+    output = Path("packages")
+    output.mkdir(exist_ok=True)
+    folder = Path("dist/VeylumaCam")
+    if sys.platform == "win32":
+        smoke(folder / "VeylumaCam.exe")
+        shutil.make_archive(str(output / "VeylumaCam-Windows-x64"), "zip", "dist", folder.name)
+    elif sys.platform == "darwin":
+        bundle = folder.with_suffix(".app")
+        run("plutil", "-replace", "NSCameraUsageDescription", "-string",
+            "Preview and process your webcam feed locally.", bundle / "Contents/Info.plist")
+        run("codesign", "--force", "--sign", "-", bundle)
+        run("codesign", "--verify", "--deep", bundle)
+        smoke(bundle / "Contents/MacOS/VeylumaCam")
+        run("ditto", "-c", "-k", "--keepParent", bundle, output / "VeylumaCam-macOS-arm64.zip")
+    else:
+        folder.joinpath("AppRun").symlink_to("VeylumaCam")
+        folder.joinpath("veyluma.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=VeylumaCam\n"
+            "Exec=VeylumaCam\nIcon=veyluma\nCategories=AudioVideo;Video;\n")
+        folder.joinpath("veyluma.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">'
+            '<rect width="128" height="128" rx="26" fill="#101622"/>'
+            '<circle cx="64" cy="64" r="40" fill="none" stroke="#79e6c6" stroke-width="10"/>'
+            '<circle cx="64" cy="64" r="18" fill="#79e6c6"/></svg>')
+        target = output / "VeylumaCam-Linux-x86_64.AppImage"
+        run("./appimagetool", "--appimage-extract-and-run", folder, target,
+            env=dict(os.environ, ARCH="x86_64"))
+        smoke(target, "--appimage-extract-and-run")
+
+
+if __name__ == "__main__":
+    main()
